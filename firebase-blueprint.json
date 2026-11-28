@@ -48,6 +48,10 @@
           "type": "number",
           "description": "Estimasi biaya harian per orang dalam Rupiah (IDR)."
         },
+        "estimatedDurationDays": {
+          "type": "number",
+          "description": "Estimasi durasi kunjungan atau waktu ideal eksplorasi dalam satuan hari (1-30 hari)."
+        },
         "activities": {
           "type": "array",
           "description": "Daftar preferensi kegiatan yang tersedia di destinasi (1-8 item)."

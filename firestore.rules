@@ -50,7 +50,7 @@ service cloud.firestore {
       ])
       && data.keys().hasOnly([
         'title', 'city', 'region', 'address', 'placeId', 'category', 'budgetTier',
-        'estimatedCostIdr', 'activities', 'description', 'visitTips',
+        'estimatedCostIdr', 'estimatedDurationDays', 'activities', 'description', 'visitTips',
         'openHours', 'imageUrl', 'lat', 'lng', 'status',
         'createdBy', 'createdAt', 'updatedAt'
       ])
@@ -59,6 +59,7 @@ service cloud.firestore {
       && data.region is string && data.region.size() >= 2 && data.region.size() <= 80
       && data.address is string && data.address.size() >= 3 && data.address.size() <= 240
       && (!data.keys().hasAny(['placeId']) || (data.placeId is string && data.placeId.size() <= 128))
+      && (!data.keys().hasAny(['estimatedDurationDays']) || ((data.estimatedDurationDays is int || data.estimatedDurationDays is float) && data.estimatedDurationDays >= 1 && data.estimatedDurationDays <= 30))
       && data.category in ['pantai', 'pegunungan', 'budaya', 'kuliner', 'keluarga', 'petualangan']
       && data.budgetTier in ['hemat', 'menengah', 'eksklusif']
       && (data.estimatedCostIdr is int || data.estimatedCostIdr is float)
@@ -170,7 +171,7 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'title', 'city', 'region', 'address', 'placeId', 'category',
-          'budgetTier', 'estimatedCostIdr', 'activities', 'description',
+          'budgetTier', 'estimatedCostIdr', 'estimatedDurationDays', 'activities', 'description',
           'visitTips', 'openHours', 'imageUrl', 'lat', 'lng', 'status', 'updatedAt'
         ]);
 

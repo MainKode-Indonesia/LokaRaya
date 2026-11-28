@@ -291,6 +291,29 @@ export const DestinationComparisonModal: React.FC<
                       ))}
                   </tr>
 
+                  {/* Estimated Duration Row */}
+                  <tr>
+                    <td className="p-4 font-semibold text-xs text-slate-700 bg-slate-50/40 align-top">
+                      Estimasi Durasi Kunjungan
+                    </td>
+                    {selectedDestinations.map((dest) => (
+                      <td key={`dur-${dest.id}`} className="p-4 align-top">
+                        <div className="font-mono text-base font-semibold text-slate-900 tabular-nums">
+                          {dest.estimatedDurationDays || 1} Hari
+                        </div>
+                        <div className="text-xs text-slate-500">
+                          Rekomendasi eksplorasi
+                        </div>
+                      </td>
+                    ))}
+                    {emptySlotsCount > 0 &&
+                      Array.from({length: emptySlotsCount}).map((_, i) => (
+                        <td key={`empty-dur-${i}`} className="p-4 text-xs text-slate-400">
+                          —
+                        </td>
+                      ))}
+                  </tr>
+
                   {/* Rating Row */}
                   <tr>
                     <td className="p-4 font-semibold text-xs text-slate-700 bg-slate-50/40 align-top">

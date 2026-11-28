@@ -877,7 +877,7 @@ export default function App() {
       <main className="flex-1 max-w-[1280px] w-full mx-auto px-4 sm:px-6 py-8 space-y-10">
         {/* SECTION 1: JELAJAH */}
         {activeSection === 'jelajah' && (
-          <>
+          <div key="jelajah" className="section-fade-in space-y-10">
             {/* Editorial Split Hero */}
             <section className="space-y-6">
               <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden grid grid-cols-1 lg:grid-cols-12 items-stretch">
@@ -1370,124 +1370,134 @@ export default function App() {
                 )}
               </div>
             </section>
-          </>
+          </div>
         )}
 
         {/* SECTION 2: FULL MAP VIEW */}
         {activeSection === 'peta' && (
-          <section className="space-y-6">
-            <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 border-b border-slate-200 pb-4">
-              <div>
-                <h2 className="text-2xl sm:text-3xl font-bold text-slate-900">
-                  Peta Interaktif Destinasi Wisata
-                </h2>
-                <p className="text-sm text-slate-600">
-                  Klik penanda lokasi pada peta untuk melihat estimasi budget, rating pengunjung, dan detail perjalanan.
-                </p>
-              </div>
-              <div className="flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  onClick={() => setSelectedCategory('all')}
-                  className={`px-3 py-1.5 text-xs font-medium rounded-lg border cursor-pointer ${
-                    selectedCategory === 'all'
-                      ? 'bg-teal-700 border-teal-700 text-white'
-                      : 'bg-white border-slate-200 text-slate-700'
-                  }`}
-                >
-                  Semua
-                </button>
-                {CATEGORY_OPTIONS.map((cat) => (
+          <div key="peta" className="section-fade-in">
+            <section className="space-y-6">
+              <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 border-b border-slate-200 pb-4">
+                <div>
+                  <h2 className="text-2xl sm:text-3xl font-bold text-slate-900">
+                    Peta Interaktif Destinasi Wisata
+                  </h2>
+                  <p className="text-sm text-slate-600">
+                    Klik penanda lokasi pada peta untuk melihat estimasi budget, rating pengunjung, dan detail perjalanan.
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-2">
                   <button
-                    key={cat.value}
                     type="button"
-                    onClick={() => setSelectedCategory(cat.value)}
+                    onClick={() => setSelectedCategory('all')}
                     className={`px-3 py-1.5 text-xs font-medium rounded-lg border cursor-pointer ${
-                      selectedCategory === cat.value
+                      selectedCategory === 'all'
                         ? 'bg-teal-700 border-teal-700 text-white'
                         : 'bg-white border-slate-200 text-slate-700'
                     }`}
                   >
-                    {cat.label}
+                    Semua
                   </button>
-                ))}
+                  {CATEGORY_OPTIONS.map((cat) => (
+                    <button
+                      key={cat.value}
+                      type="button"
+                      onClick={() => setSelectedCategory(cat.value)}
+                      className={`px-3 py-1.5 text-xs font-medium rounded-lg border cursor-pointer ${
+                        selectedCategory === cat.value
+                          ? 'bg-teal-700 border-teal-700 text-white'
+                          : 'bg-white border-slate-200 text-slate-700'
+                      }`}
+                    >
+                      {cat.label}
+                    </button>
+                  ))}
+                </div>
               </div>
-            </div>
 
-            <ExploreMap
-              destinations={filteredDestinations}
-              livePlaces={livePlaces}
-              reviewStats={reviewStats}
-              selectedDestinationId={selectedDestinationId}
-              onSelectDestination={openDestinationDetail}
-              heightClass="h-[580px]"
-            />
-          </section>
+              <ExploreMap
+                destinations={filteredDestinations}
+                livePlaces={livePlaces}
+                reviewStats={reviewStats}
+                selectedDestinationId={selectedDestinationId}
+                onSelectDestination={openDestinationDetail}
+                heightClass="h-[580px]"
+              />
+            </section>
+          </div>
         )}
 
         {/* SECTION 3: TRAVEL HUB / DASHBOARD PERJALANAN */}
         {activeSection === 'travel-hub' && (
-          activeTripWorkspace && user ? (
-            <TripWorkspace
-              trip={activeTripWorkspace}
-              user={user}
-              onBack={() => setActiveTripWorkspace(null)}
-              destinations={activeDestinations}
-            />
-          ) : (
-            <TravelHubView
-              user={user}
-              onSignIn={() => void handleSignIn()}
-              onOpenTripWorkspace={(trip) => setActiveTripWorkspace(trip)}
-              destinations={activeDestinations}
-            />
-          )
+          <div key="travel-hub" className="section-fade-in">
+            {activeTripWorkspace && user ? (
+              <TripWorkspace
+                trip={activeTripWorkspace}
+                user={user}
+                onBack={() => setActiveTripWorkspace(null)}
+                destinations={activeDestinations}
+              />
+            ) : (
+              <TravelHubView
+                user={user}
+                onSignIn={() => void handleSignIn()}
+                onOpenTripWorkspace={(trip) => setActiveTripWorkspace(trip)}
+                destinations={activeDestinations}
+              />
+            )}
+          </div>
         )}
 
         {/* SECTION 4: MY ITINERARY PLANNER */}
         {activeSection === 'itinerary' && (
-          <ItineraryPlanner
-            user={user}
-            destinations={activeDestinations}
-            savedIds={savedIds}
-            itineraryDays={itineraryDays}
-            onCreateDay={handleCreateItineraryDay}
-            onUpdateDay={handleUpdateItineraryDay}
-            onDeleteDay={handleDeleteItineraryDay}
-            onOpenDestination={openDestinationDetail}
-            onRequestSignIn={() => void handleSignIn()}
-          />
+          <div key="itinerary" className="section-fade-in">
+            <ItineraryPlanner
+              user={user}
+              destinations={activeDestinations}
+              savedIds={savedIds}
+              itineraryDays={itineraryDays}
+              onCreateDay={handleCreateItineraryDay}
+              onUpdateDay={handleUpdateItineraryDay}
+              onDeleteDay={handleDeleteItineraryDay}
+              onOpenDestination={openDestinationDetail}
+              onRequestSignIn={() => void handleSignIn()}
+            />
+          </div>
         )}
 
         {/* SECTION 4: REVIEWS HUB */}
         {activeSection === 'ulasan' && (
-          <ReviewsHub
-            reviews={reviews}
-            destinations={activeDestinations}
-            onOpenDestination={openDestinationDetail}
-          />
+          <div key="ulasan" className="section-fade-in">
+            <ReviewsHub
+              reviews={reviews}
+              destinations={activeDestinations}
+              onOpenDestination={openDestinationDetail}
+            />
+          </div>
         )}
 
         {/* SECTION 5: ADMIN DASHBOARD */}
         {activeSection === 'admin' && (
-          <AdminDashboard
-            user={user}
-            isFirestoreAdmin={isFirestoreAdmin}
-            adminSession={adminSession}
-            onAdminLoginSuccess={(session) => setAdminSession(session)}
-            onAdminLogout={() => {
-              setAdminSession(null);
-              setActiveSection('jelajah');
-              if (window.location.hash === '#admin') {
-                window.history.replaceState(null, '', window.location.pathname);
-              }
-            }}
-            destinations={destinations}
-            reviews={reviews}
-            prefillPlace={prefillForAdmin}
-            onClearPrefill={() => setPrefillForAdmin(null)}
-            onRequestSignIn={() => void handleSignIn()}
-          />
+          <div key="admin" className="section-fade-in">
+            <AdminDashboard
+              user={user}
+              isFirestoreAdmin={isFirestoreAdmin}
+              adminSession={adminSession}
+              onAdminLoginSuccess={(session) => setAdminSession(session)}
+              onAdminLogout={() => {
+                setAdminSession(null);
+                setActiveSection('jelajah');
+                if (window.location.hash === '#admin') {
+                  window.history.replaceState(null, '', window.location.pathname);
+                }
+              }}
+              destinations={destinations}
+              reviews={reviews}
+              prefillPlace={prefillForAdmin}
+              onClearPrefill={() => setPrefillForAdmin(null)}
+              onRequestSignIn={() => void handleSignIn()}
+            />
+          </div>
         )}
       </main>
 

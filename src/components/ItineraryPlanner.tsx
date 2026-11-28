@@ -532,6 +532,10 @@ export const ItineraryPlanner: React.FC<ItineraryPlannerProps> = ({
     return activeStops.reduce((sum, d) => sum + (d.estimatedCostIdr || 0), 0);
   }, [activeStops]);
 
+  const dayEstimatedDurationDays = useMemo(() => {
+    return activeStops.reduce((sum, d) => sum + (d.estimatedDurationDays || 1), 0);
+  }, [activeStops]);
+
   const totalTripBudget = useMemo(() => {
     return itineraryDays.reduce((sum, day) => {
       const dayCost = day.destinationIds.reduce(
@@ -540,6 +544,21 @@ export const ItineraryPlanner: React.FC<ItineraryPlannerProps> = ({
       );
       return sum + dayCost;
     }, 0);
+  }, [itineraryDays, destMap]);
+
+  const totalTripLengthDays = useMemo(() => {
+    const allDestIds = new Set<string>();
+    itineraryDays.forEach((day) => {
+      day.destinationIds.forEach((id) => allDestIds.add(id));
+    });
+    let sumDays = 0;
+    allDestIds.forEach((id) => {
+      const d = destMap.get(id);
+      if (d) {
+        sumDays += d.estimatedDurationDays || 1;
+      }
+    });
+    return sumDays;
   }, [itineraryDays, destMap]);
 
   const handleAddStopToActiveDay = async (destId: string) => {
@@ -618,16 +637,22 @@ export const ItineraryPlanner: React.FC<ItineraryPlannerProps> = ({
           </p>
         </div>
 
-        <div className="flex items-center gap-4 text-xs tabular-nums shrink-0">
-          <div className="bg-white border border-slate-200 rounded-xl px-4 py-2.5">
-            <span className="text-slate-500 block">Total Hari</span>
-            <span className="font-mono text-base font-semibold text-slate-900">
+        <div className="flex flex-wrap items-center gap-3 text-xs tabular-nums shrink-0">
+          <div className="bg-white border border-slate-200 rounded-xl px-3.5 py-2">
+            <span className="text-slate-500 block text-[11px]">Total Hari Itinerary</span>
+            <span className="font-mono text-sm sm:text-base font-semibold text-slate-900">
               {itineraryDays.length} Hari
             </span>
           </div>
-          <div className="bg-white border border-slate-200 rounded-xl px-4 py-2.5">
-            <span className="text-slate-500 block">Estimasi Total Trip</span>
-            <span className="font-mono text-base font-semibold text-teal-800">
+          <div className="bg-white border border-slate-200 rounded-xl px-3.5 py-2">
+            <span className="text-slate-500 block text-[11px]">Estimasi Durasi Trip</span>
+            <span className="font-mono text-sm sm:text-base font-semibold text-teal-800">
+              {totalTripLengthDays} Hari
+            </span>
+          </div>
+          <div className="bg-white border border-slate-200 rounded-xl px-3.5 py-2">
+            <span className="text-slate-500 block text-[11px]">Estimasi Total Biaya</span>
+            <span className="font-mono text-sm sm:text-base font-semibold text-slate-900">
               {formatIdr(totalTripBudget)}
             </span>
           </div>
@@ -829,13 +854,19 @@ export const ItineraryPlanner: React.FC<ItineraryPlannerProps> = ({
 
               {/* Ordered Stops List */}
               <div className="pt-4 border-t border-slate-100 space-y-3">
-                <div className="flex items-center justify-between text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                   <span className="font-semibold text-slate-900">
                     Urutan Pemberhentian ({activeStops.length})
                   </span>
-                  <span className="font-mono font-semibold text-teal-800 tabular-nums">
-                    Budget Hari Ini: {formatIdr(dayEstimatedBudget)}
-                  </span>
+                  <div className="flex items-center gap-2.5 font-mono text-xs tabular-nums">
+                    <span className="text-slate-600">
+                      Durasi Hari Ini: <strong className="text-teal-900">{dayEstimatedDurationDays} Hari</strong>
+                    </span>
+                    <span className="text-slate-300">·</span>
+                    <span className="font-semibold text-teal-800">
+                      Budget: {formatIdr(dayEstimatedBudget)}
+                    </span>
+                  </div>
                 </div>
 
                 {activeStops.length === 0 ? (
@@ -871,10 +902,16 @@ export const ItineraryPlanner: React.FC<ItineraryPlannerProps> = ({
                               >
                                 {stop.title}
                               </button>
-                              <div className="text-xs text-slate-500 truncate">
-                                {stop.city}, {stop.region} ·{' '}
+                              <div className="text-xs text-slate-500 truncate flex items-center gap-1.5 flex-wrap pt-0.5">
+                                <span>{stop.city}, {stop.region}</span>
+                                <span>·</span>
                                 <span className="font-mono tabular-nums">
                                   {formatIdr(stop.estimatedCostIdr)}
+                                </span>
+                                <span>·</span>
+                                <span className="inline-flex items-center gap-1 font-medium text-teal-800 bg-teal-50 px-1.5 py-0.5 rounded text-[11px]">
+                                  <Clock className="w-3 h-3" aria-hidden="true" />
+                                  {stop.estimatedDurationDays || 1} Hari
                                 </span>
                               </div>
                             </div>

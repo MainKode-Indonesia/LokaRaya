@@ -125,6 +125,7 @@ export function buildDestinationPayload(
   const clampedLat = Math.max(-90, Math.min(90, Number(input.lat) || -7.7956));
   const clampedLng = Math.max(-180, Math.min(180, Number(input.lng) || 110.3695));
   const clampedCost = Math.max(0, Math.min(100000000, Math.round(Number(input.estimatedCostIdr) || 0)));
+  const clampedDuration = Math.max(1, Math.min(30, Math.round(Number(input.estimatedDurationDays) || 1)));
 
   const base: Record<string, unknown> = {
     title: sanitizedTitle,
@@ -134,6 +135,7 @@ export function buildDestinationPayload(
     category: input.category,
     budgetTier: input.budgetTier,
     estimatedCostIdr: clampedCost,
+    estimatedDurationDays: clampedDuration,
     activities: sanitizedActivities.length > 0 ? sanitizedActivities : ['Fotografi'],
     description: sanitizedDescription,
     visitTips: sanitizedTips,

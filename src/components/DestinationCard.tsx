@@ -159,7 +159,10 @@ export const DestinationCard: React.FC<DestinationCardProps> = ({
               <span className="font-mono font-semibold text-sm text-slate-900">
                 {formatIdr(destination.estimatedCostIdr)}
               </span>
-              <span className="text-slate-500"> / hari · {getBudgetLabel(destination.budgetTier)}</span>
+              <span className="text-slate-500">
+                {' '}/ hari · {getBudgetLabel(destination.budgetTier)}
+                {destination.estimatedDurationDays ? ` · ${destination.estimatedDurationDays} hari` : ''}
+              </span>
             </div>
 
             <div className="inline-flex items-center gap-1 text-slate-700 shrink-0">

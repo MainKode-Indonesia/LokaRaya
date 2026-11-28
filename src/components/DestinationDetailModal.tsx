@@ -652,15 +652,27 @@ export const DestinationDetailModal: React.FC<DestinationDetailModalProps> = ({
 
             <div className="lg:col-span-5 flex flex-col justify-between gap-4 border border-slate-200 rounded-xl p-5 bg-slate-50/50">
               <div className="space-y-4">
-                <div>
-                  <span className="text-xs text-slate-500">Estimasi Budget Harian</span>
-                  <div className="mt-0.5 flex items-baseline gap-2 tabular-nums">
-                    <span className="font-mono text-2xl font-semibold text-slate-900">
-                      {formatIdr(destination.estimatedCostIdr)}
-                    </span>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <span className="text-xs text-slate-500">Estimasi Budget Harian</span>
+                    <div className="mt-0.5 flex items-baseline gap-2 tabular-nums">
+                      <span className="font-mono text-xl sm:text-2xl font-semibold text-slate-900">
+                        {formatIdr(destination.estimatedCostIdr)}
+                      </span>
+                    </div>
                     <span className="text-xs font-medium text-teal-800">
                       {getBudgetLabel(destination.budgetTier)}
                     </span>
+                  </div>
+                  <div>
+                    <span className="text-xs text-slate-500">Rekomendasi Durasi</span>
+                    <div className="mt-0.5 flex items-baseline gap-1 tabular-nums">
+                      <span className="font-mono text-xl sm:text-2xl font-semibold text-teal-900">
+                        {destination.estimatedDurationDays || 1}
+                      </span>
+                      <span className="text-xs font-semibold text-slate-600">Hari</span>
+                    </div>
+                    <span className="text-xs text-slate-500">Waktu ideal eksplorasi</span>
                   </div>
                 </div>
 

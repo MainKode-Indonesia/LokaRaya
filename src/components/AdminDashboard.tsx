@@ -10,6 +10,9 @@ import {
 } from 'firebase/firestore';
 import {
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  Clock,
   Compass,
   Download,
   FileSpreadsheet,
@@ -80,6 +83,7 @@ const EMPTY_FORM: DestinationInput = {
   category: 'pantai',
   budgetTier: 'hemat',
   estimatedCostIdr: 200000,
+  estimatedDurationDays: 1,
   activities: ['Fotografi'],
   description: '',
   visitTips: '',
@@ -273,6 +277,7 @@ Kawasan Kuliner Selong Belanak, Lombok Tengah, Nusa Tenggara Barat, kuliner, men
         category,
         budgetTier,
         estimatedCostIdr: costRaw,
+        estimatedDurationDays: 1,
         activities: ['Fotografi', 'Eksplorasi Alam'],
         description: desc,
         visitTips: 'Datang pagi hari untuk pencahayaan terbaik.',
@@ -453,6 +458,27 @@ Kawasan Kuliner Selong Belanak, Lombok Tengah, Nusa Tenggara Barat, kuliner, men
     });
   }, [destinations, searchTable, statusFilter]);
 
+  // Pagination state for destinations table
+  const [currentPage, setCurrentPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [searchTable, statusFilter]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredDestinations.length / pageSize));
+
+  useEffect(() => {
+    if (currentPage > totalPages) {
+      setCurrentPage(totalPages);
+    }
+  }, [currentPage, totalPages]);
+
+  const paginatedDestinations = useMemo(() => {
+    const startIndex = (currentPage - 1) * pageSize;
+    return filteredDestinations.slice(startIndex, startIndex + pageSize);
+  }, [filteredDestinations, currentPage, pageSize]);
+
   const handleToggleActivity = (act: string) => {
     setFormState((prev) => {
       const exists = prev.activities.includes(act);
@@ -488,6 +514,7 @@ Kawasan Kuliner Selong Belanak, Lombok Tengah, Nusa Tenggara Barat, kuliner, men
       category: dest.category,
       budgetTier: dest.budgetTier,
       estimatedCostIdr: dest.estimatedCostIdr,
+      estimatedDurationDays: dest.estimatedDurationDays || 1,
       activities: dest.activities,
       description: dest.description,
       visitTips: dest.visitTips,
@@ -511,6 +538,7 @@ Kawasan Kuliner Selong Belanak, Lombok Tengah, Nusa Tenggara Barat, kuliner, men
       'Category',
       'BudgetTier',
       'EstimatedCostIdr',
+      'EstimatedDurationDays',
       'Address',
       'Status',
     ];
@@ -522,6 +550,7 @@ Kawasan Kuliner Selong Belanak, Lombok Tengah, Nusa Tenggara Barat, kuliner, men
       d.category,
       d.budgetTier,
       d.estimatedCostIdr,
+      d.estimatedDurationDays || 1,
       `"${d.address.replace(/"/g, '""')}"`,
       d.status,
     ]);

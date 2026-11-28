@@ -24,6 +24,7 @@ export interface Destination {
   category: HolidayCategory;
   budgetTier: BudgetTier;
   estimatedCostIdr: number;
+  estimatedDurationDays?: number;
   activities: string[];
   description: string;
   visitTips: string;
@@ -46,6 +47,7 @@ export interface DestinationInput {
   category: HolidayCategory;
   budgetTier: BudgetTier;
   estimatedCostIdr: number;
+  estimatedDurationDays?: number;
   activities: string[];
   description: string;
   visitTips: string;
