@@ -84,22 +84,6 @@ export interface ReviewInput {
   activitiesDone: string[];
 }
 
-export interface LivePlaceResult {
-  placeId: string;
-  displayName: string;
-  formattedAddress: string;
-  lat: number;
-  lng: number;
-  rating?: number;
-  userRatingCount?: number;
-  priceLevel?: string;
-  photoUrl?: string;
-  photoAttribution?: {displayName: string; uri: string}[];
-  attributions?: {provider: string; providerURI: string}[];
-  editorialSummary?: string;
-  googleMapsURI?: string;
-}
-
 export interface LocalTravelTips {
   bestTimeToVisit: string;
   localCustoms: string[];
@@ -107,7 +91,7 @@ export interface LocalTravelTips {
   hiddenGemNote: string;
 }
 
-export type ItineraryTravelMode = 'DRIVING' | 'TWO_WHEELER' | 'WALKING' | 'TRANSIT';
+export type ItineraryTravelMode = 'DRIVING' | 'TWO_WHEELER' | 'CYCLING' | 'WALKING' | 'TRANSIT';
 
 export interface ItineraryDay {
   id: string;
@@ -301,4 +285,89 @@ export interface BookingRecord {
   notes?: string;
   createdAt?: any;
 }
+
+export interface PackingChecklistItem {
+  id: string;
+  label: string;
+  checked: boolean;
+  isCustom?: boolean;
+}
+
+export interface DestinationChecklist {
+  destinationId: string;
+  items: PackingChecklistItem[];
+  updatedAt?: Timestamp | null;
+}
+
+export function getDefaultPackingChecklist(
+  destination: Pick<Destination, 'category' | 'activities'>
+): PackingChecklistItem[] {
+  const baseItems = [
+    'Kartu identitas (KTP / SIM)',
+    'Uang tunai secukupnya & QRIS',
+    'Powerbank & kabel pengisi daya',
+    'Botol minum isi ulang',
+  ];
+
+  const categoryItems: Record<HolidayCategory, string[]> = {
+    pantai: [
+      'Tabir surya (Sunblock SPF 50)',
+      'Kacamata hitam & topi pantai',
+      'Pakaian ganti & handuk cepat kering',
+      'Sandal pantai tahan air',
+    ],
+    pegunungan: [
+      'Jaket hangat / windbreaker',
+      'Sepatu trekking nyaman & kaus kaki',
+      'Jas hujan ringan / ponco',
+      'Senter kepala atau lampu saku',
+    ],
+    budaya: [
+      'Pakaian sopan & nyaman untuk berjalan',
+      'Kamera / lensa untuk dokumentasi',
+      'Topi atau payung lipat',
+      'Kain / selendang cadangan (jika diperlukan)',
+    ],
+    kuliner: [
+      'Tisu basah & hand sanitizer',
+      'Tas belanja lipat',
+      'Obat pencernaan pribadi',
+    ],
+    keluarga: [
+      'Kotak P3K mini & plester luka',
+      'Camilan sehat & tisu kering/basah',
+      'Baju ganti cadangan',
+    ],
+    petualangan: [
+      'Sepatu outdoor anti-selip',
+      'Dry bag untuk melindungi gadget',
+      'Obat pribadi & P3K dasar',
+      'Jas hujan atau pelindung angin',
+    ],
+  };
+
+  const extras: string[] = [];
+  if (
+    destination.activities.some((a) => a.toLowerCase().includes('snorkeling'))
+  ) {
+    extras.push('Pouch ponsel tahan air (waterproof case)');
+  }
+  if (
+    destination.activities.some((a) => a.toLowerCase().includes('fotografi'))
+  ) {
+    extras.push('Memori kamera / ruang penyimpanan kosong');
+  }
+
+  const combined = Array.from(
+    new Set([...baseItems, ...(categoryItems[destination.category] ?? []), ...extras])
+  ).slice(0, 12);
+
+  return combined.map((label, idx) => ({
+    id: `default-${idx + 1}`,
+    label,
+    checked: false,
+    isCustom: false,
+  }));
+}
+
 

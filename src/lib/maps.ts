@@ -1,104 +1,97 @@
-import {useEffect, useRef, useState} from 'react';
-import {useMapsLibrary} from '@vis.gl/react-google-maps';
+import type {Destination, HolidayCategory} from '../types/travel';
 
-export const GMP_ATTRIBUTION_ID = 'gmp_mcp_codeassist_v1_aistudio';
-
-export const DEFAULT_INDONESIA_CENTER = {
-  lat: -7.25,
-  lng: 112.75,
-};
-
-export function getGoogleMapsApiKey(): string {
-  const viteKey =
-    typeof import.meta !== 'undefined' && import.meta.env?.VITE_GOOGLE_MAPS_API_KEY
-      ? import.meta.env.VITE_GOOGLE_MAPS_API_KEY
-      : '';
-  const definedKey =
-    typeof __GOOGLE_MAPS_API_KEY__ !== 'undefined' ? __GOOGLE_MAPS_API_KEY__ : '';
-  return (viteKey || definedKey || '').trim();
+export interface LatLngPoint {
+  lat: number;
+  lng: number;
 }
 
-export type UseAutocompleteSuggestionsReturn = {
-  suggestions: google.maps.places.AutocompleteSuggestion[];
-  isLoading: boolean;
-  error: string | null;
-  resetSession: () => void;
+export const DEFAULT_INDONESIA_CENTER: LatLngPoint = {
+  lat: -2.5489,
+  lng: 118.0149,
 };
 
-export function useAutocompleteSuggestions(
-  inputString: string,
-  requestOptions: Partial<google.maps.places.AutocompleteRequest> = {}
-): UseAutocompleteSuggestionsReturn {
-  const placesLib = useMapsLibrary('places');
-  const sessionTokenRef =
-    useRef<google.maps.places.AutocompleteSessionToken | null>(null);
-  const [suggestions, setSuggestions] = useState<
-    google.maps.places.AutocompleteSuggestion[]
-  >([]);
-  const [isLoading, setIsLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+export const DEFAULT_JAVA_BALI_CENTER: LatLngPoint = {
+  lat: -7.55,
+  lng: 111.5,
+};
 
-  useEffect(() => {
-    if (!placesLib) return;
+/**
+ * Checks whether coordinates are valid, finite, and non-sentinel (0, 0).
+ * Legacy or imported destinations without coordinates should not receive fake values.
+ */
+export function isValidCoordinate(lat: unknown, lng: unknown): boolean {
+  if (typeof lat !== 'number' || typeof lng !== 'number') return false;
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return false;
+  if (lat < -90 || lat > 90 || lng < -180 || lng > 180) return false;
+  if (lat === 0 && lng === 0) return false;
+  return true;
+}
 
-    const trimmed = inputString.trim();
-    if (!trimmed) {
-      setSuggestions([]);
-      setIsLoading(false);
-      setError(null);
-      return;
-    }
+export function hasValidDestinationCoords(dest: Pick<Destination, 'lat' | 'lng'>): boolean {
+  return isValidCoordinate(dest.lat, dest.lng);
+}
 
-    const {AutocompleteSessionToken, AutocompleteSuggestion} = placesLib;
-    if (!sessionTokenRef.current) {
-      sessionTokenRef.current = new AutocompleteSessionToken();
-    }
+/**
+ * External coordinate-based navigation URLs (zero Google Maps API dependency).
+ */
+export function getOpenStreetMapViewUrl(lat: number, lng: number, zoom = 15): string {
+  return `https://www.openstreetmap.org/?mlat=${lat.toFixed(6)}&mlon=${lng.toFixed(6)}#map=${zoom}/${lat.toFixed(6)}/${lng.toFixed(6)}`;
+}
 
-    let cancelled = false;
-    setIsLoading(true);
-    setError(null);
+export function getOpenStreetMapDirectionsUrl(
+  toLat: number,
+  toLng: number,
+  fromLat?: number,
+  fromLng?: number
+): string {
+  if (
+    typeof fromLat === 'number' &&
+    typeof fromLng === 'number' &&
+    isValidCoordinate(fromLat, fromLng)
+  ) {
+    return `https://www.openstreetmap.org/directions?engine=fossgis_osrm_car&route=${fromLat.toFixed(6)}%2C${fromLng.toFixed(6)}%3B${toLat.toFixed(6)}%2C${toLng.toFixed(6)}`;
+  }
+  return `https://www.openstreetmap.org/directions?to=${toLat.toFixed(6)}%2C${toLng.toFixed(6)}`;
+}
 
-    const timer = window.setTimeout(() => {
-      const request: google.maps.places.AutocompleteRequest = {
-        ...requestOptions,
-        input: trimmed,
-        sessionToken: sessionTokenRef.current ?? undefined,
-      };
+export function getDeviceNavigationGeoUri(lat: number, lng: number, label?: string): string {
+  const safeLabel = encodeURIComponent((label || 'Destinasi Wisata').slice(0, 80));
+  return `geo:${lat.toFixed(6)},${lng.toFixed(6)}?q=${lat.toFixed(6)},${lng.toFixed(6)}(${safeLabel})`;
+}
 
-      AutocompleteSuggestion.fetchAutocompleteSuggestions(request)
-        .then((res) => {
-          if (!cancelled) {
-            setSuggestions(res.suggestions ?? []);
-            setIsLoading(false);
-          }
-        })
-        .catch((err: unknown) => {
-          if (!cancelled) {
-            const msg = err instanceof Error ? err.message : String(err);
-            if (msg.includes('RESOURCE_EXHAUSTED') || msg.includes('OVER_QUERY_LIMIT')) {
-              window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
-            }
-            setError('Gagal memuat saran lokasi dari Google Places.');
-            setSuggestions([]);
-            setIsLoading(false);
-          }
-        });
-    }, 260);
+export function getCategoryMarkerTheme(category: HolidayCategory): {
+  bg: string;
+  border: string;
+  label: string;
+} {
+  switch (category) {
+    case 'pantai':
+      return {bg: '#0284c7', border: '#075985', label: 'Pantai'};
+    case 'pegunungan':
+      return {bg: '#0f766e', border: '#115e59', label: 'Alam'};
+    case 'budaya':
+      return {bg: '#b45309', border: '#78350f', label: 'Budaya'};
+    case 'kuliner':
+      return {bg: '#e11d48', border: '#9f1239', label: 'Kuliner'};
+    case 'keluarga':
+      return {bg: '#7c3aed', border: '#5b21b6', label: 'Keluarga'};
+    case 'petualangan':
+      return {bg: '#059669', border: '#065f46', label: 'Petualang'};
+    default:
+      return {bg: '#0f172a', border: '#334155', label: 'Wisata'};
+  }
+}
 
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-    };
-  }, [placesLib, inputString]);
-
-  return {
-    suggestions,
-    isLoading,
-    error,
-    resetSession: () => {
-      sessionTokenRef.current = null;
-      setSuggestions([]);
-      setError(null);
-    },
-  };
+export function haversineMeters(a: LatLngPoint, b: LatLngPoint): number {
+  const R = 6371000;
+  const toRad = (deg: number) => (deg * Math.PI) / 180;
+  const dLat = toRad(b.lat - a.lat);
+  const dLng = toRad(b.lng - a.lng);
+  const lat1 = toRad(a.lat);
+  const lat2 = toRad(b.lat);
+  const sinDLat = Math.sin(dLat / 2);
+  const sinDLng = Math.sin(dLng / 2);
+  const h =
+    sinDLat * sinDLat + Math.cos(lat1) * Math.cos(lat2) * sinDLng * sinDLng;
+  return 2 * R * Math.asin(Math.sqrt(h));
 }

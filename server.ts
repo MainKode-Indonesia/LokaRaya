@@ -470,6 +470,477 @@ async function startServer() {
     }
   });
 
+  // --- Open-Source Mapping Stack Backend Proxies (Routing & Admin Geocoding) ---
+  const routeCache = new Map<
+    string,
+    {
+      expiresAt: number;
+      route: {
+        provider: 'openrouteservice';
+        distanceMeters: number;
+        durationMillis: number;
+        coordinates: [number, number][];
+        legs: {
+          fromTitle: string;
+          toTitle: string;
+          distanceMeters: number;
+          durationMillis: number;
+        }[];
+      };
+    }
+  >();
+  const routingRateLimits = new Map<string, {count: number; resetAt: number}>();
+
+  const geocodeCache = new Map<
+    string,
+    {
+      expiresAt: number;
+      results: {
+        id: string;
+        displayName: string;
+        title: string;
+        address: string;
+        city: string;
+        region: string;
+        lat: number;
+        lng: number;
+      }[];
+    }
+  >();
+  let lastNominatimRequestAt = 0;
+
+  function checkRoutingRateLimit(clientKey: string): boolean {
+    const now = Date.now();
+    const entry = routingRateLimits.get(clientKey);
+    if (!entry || entry.resetAt <= now) {
+      routingRateLimits.set(clientKey, {count: 1, resetAt: now + 60 * 1000});
+      return true;
+    }
+    if (entry.count >= 30) {
+      return false;
+    }
+    entry.count += 1;
+    return true;
+  }
+
+  function isValidStopCoord(lat: unknown, lng: unknown): boolean {
+    if (typeof lat !== 'number' || typeof lng !== 'number') return false;
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) return false;
+    if (lat < -90 || lat > 90 || lng < -180 || lng > 180) return false;
+    if (lat === 0 && lng === 0) return false;
+    return true;
+  }
+
+  app.post('/api/routing', async (req: Request, res: Response) => {
+    const clientKey = req.ip || 'unknown';
+    if (!checkRoutingRateLimit(clientKey)) {
+      res.status(429).json({
+        errorCode: 'QUOTA_EXCEEDED',
+        error:
+          'Batas permintaan perhitungan rute sementara tercapai. Tunggu 1 menit lalu coba kembali.',
+      });
+      return;
+    }
+
+    const body = (req.body ?? {}) as {
+      profile?: unknown;
+      stops?: unknown;
+    };
+
+    const allowedProfiles = new Set([
+      'driving-car',
+      'cycling-regular',
+      'foot-walking',
+    ]);
+    const profile =
+      typeof body.profile === 'string' && allowedProfiles.has(body.profile)
+        ? body.profile
+        : null;
+
+    if (!profile) {
+      res.status(400).json({
+        errorCode: 'UNSUPPORTED_MODE',
+        error: 'Profil transportasi routing tidak valid atau belum didukung.',
+      });
+      return;
+    }
+
+    if (!Array.isArray(body.stops) || body.stops.length < 2 || body.stops.length > 15) {
+      res.status(400).json({
+        errorCode: 'INVALID_STOPS',
+        error: 'Perhitungan rute memerlukan antara 2 hingga 15 titik destinasi.',
+      });
+      return;
+    }
+
+    const stops: {title: string; lat: number; lng: number}[] = [];
+    for (const rawStop of body.stops) {
+      const s = (rawStop ?? {}) as {title?: unknown; lat?: unknown; lng?: unknown};
+      if (!isValidStopCoord(s.lat, s.lng)) {
+        res.status(400).json({
+          errorCode: 'INVALID_STOPS',
+          error: 'Terdapat destinasi dengan koordinat peta yang tidak valid atau belum diisi.',
+        });
+        return;
+      }
+      stops.push({
+        title: sanitizeText(s.title, 120) || 'Titik Destinasi',
+        lat: s.lat as number,
+        lng: s.lng as number,
+      });
+    }
+
+    const orsApiKey = (
+      process.env.ORS_API_KEY ||
+      process.env.VITE_ORS_API_KEY ||
+      ''
+    ).trim();
+
+    if (!orsApiKey) {
+      res.status(503).json({
+        errorCode: 'NOT_CONFIGURED',
+        error:
+          'Layanan routing OpenRouteService belum dikonfigurasi (ORS_API_KEY). Marker lokasi dan urutan itinerary tetap dapat digunakan.',
+      });
+      return;
+    }
+
+    const cacheKey = `${profile}::${stops
+      .map((s) => `${s.lat.toFixed(5)},${s.lng.toFixed(5)}`)
+      .join('|')}`;
+    const cached = routeCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      res.json({route: cached.route});
+      return;
+    }
+
+    try {
+      const orsRes = await fetch(
+        `https://api.openrouteservice.org/v2/directions/${profile}/geojson`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: orsApiKey,
+            'Content-Type': 'application/json',
+            Accept: 'application/json, application/geo+json',
+          },
+          body: JSON.stringify({
+            coordinates: stops.map((s) => [s.lng, s.lat]),
+            instructions: false,
+          }),
+        }
+      );
+
+      if (orsRes.status === 429) {
+        res.status(429).json({
+          errorCode: 'QUOTA_EXCEEDED',
+          error:
+            'Kuota harian OpenRouteService sementara tercapai. Marker dan urutan itinerary tetap berfungsi.',
+        });
+        return;
+      }
+
+      if (orsRes.status === 401 || orsRes.status === 403) {
+        res.status(503).json({
+          errorCode: 'NOT_CONFIGURED',
+          error:
+            'Kunci API OpenRouteService tidak valid atau belum aktif. Marker dan urutan itinerary tetap berfungsi.',
+        });
+        return;
+      }
+
+      const orsData = (await orsRes.json()) as {
+        features?: {
+          geometry?: {coordinates?: [number, number][]};
+          properties?: {
+            summary?: {distance?: number; duration?: number};
+            segments?: {distance?: number; duration?: number}[];
+          };
+        }[];
+        error?: {code?: number; message?: string};
+      };
+
+      if (!orsRes.ok || !orsData.features?.[0]) {
+        const orsCode = orsData.error?.code;
+        const isNoRoute =
+          orsRes.status === 404 ||
+          orsRes.status === 400 ||
+          orsCode === 2003 ||
+          orsCode === 2009 ||
+          orsCode === 2010;
+        res.status(isNoRoute ? 422 : 502).json({
+          errorCode: isNoRoute ? 'NO_ROUTE_FOUND' : 'PROVIDER_ERROR',
+          error: isNoRoute
+            ? 'Rute jalan tidak ditemukan di antara titik ini (kemungkinan melintasi laut atau area tanpa akses jalan).'
+            : 'Perhitungan rute sementara tidak tersedia. Marker dan urutan itinerary tetap berfungsi.',
+        });
+        return;
+      }
+
+      const feature = orsData.features[0];
+      const rawCoords = feature.geometry?.coordinates ?? [];
+      const coordinates: [number, number][] = rawCoords
+        .filter(
+          (pair): pair is [number, number] =>
+            Array.isArray(pair) &&
+            pair.length >= 2 &&
+            typeof pair[0] === 'number' &&
+            typeof pair[1] === 'number'
+        )
+        .map(([lng, lat]) => [lat, lng]);
+
+      const segments = feature.properties?.segments ?? [];
+      const legs = stops.slice(0, -1).map((stop, idx) => {
+        const next = stops[idx + 1];
+        const seg = segments[idx];
+        return {
+          fromTitle: stop.title,
+          toTitle: next.title,
+          distanceMeters: Math.round(seg?.distance ?? 0),
+          durationMillis: Math.round((seg?.duration ?? 0) * 1000),
+        };
+      });
+
+      const summary = feature.properties?.summary;
+      const routePayload = {
+        provider: 'openrouteservice' as const,
+        distanceMeters: Math.round(
+          summary?.distance ??
+            legs.reduce((sum, leg) => sum + leg.distanceMeters, 0)
+        ),
+        durationMillis: Math.round(
+          summary?.duration !== undefined
+            ? summary.duration * 1000
+            : legs.reduce((sum, leg) => sum + leg.durationMillis, 0)
+        ),
+        coordinates,
+        legs,
+      };
+
+      if (routeCache.size > 200) {
+        const oldestKey = routeCache.keys().next().value;
+        if (oldestKey) routeCache.delete(oldestKey);
+      }
+      routeCache.set(cacheKey, {
+        expiresAt: Date.now() + 15 * 60 * 1000,
+        route: routePayload,
+      });
+
+      res.json({route: routePayload});
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      console.error('Routing proxy error (/api/routing):', msg);
+      res.status(502).json({
+        errorCode: 'PROVIDER_ERROR',
+        error:
+          'Perhitungan rute sementara tidak tersedia. Marker dan urutan itinerary tetap dapat digunakan.',
+      });
+    }
+  });
+
+  app.get('/api/geocode', async (req: Request, res: Response) => {
+    const authHeader = req.headers.authorization;
+    const token =
+      typeof authHeader === 'string' && authHeader.startsWith('Bearer ')
+        ? authHeader.slice(7).trim()
+        : '';
+    const adminPayload = token ? verifyAdminToken(token) : null;
+    if (!adminPayload) {
+      res.status(401).json({
+        error: 'Sesi admin diperlukan untuk menggunakan pencarian alamat geocoding.',
+      });
+      return;
+    }
+
+    const q = sanitizeText(req.query.q, 120);
+    if (q.length < 3) {
+      res.status(400).json({
+        error: 'Masukkan minimal 3 karakter untuk mencari alamat atau nama tempat.',
+      });
+      return;
+    }
+
+    const cacheKey = q.toLowerCase();
+    const cached = geocodeCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      res.json({results: cached.results});
+      return;
+    }
+
+    // Respect Nominatim usage policy: max ~1 request/second
+    const now = Date.now();
+    const elapsed = now - lastNominatimRequestAt;
+    if (elapsed < 1100) {
+      await new Promise((resolve) => setTimeout(resolve, 1100 - elapsed));
+    }
+    lastNominatimRequestAt = Date.now();
+
+    try {
+      const params = new URLSearchParams({
+        format: 'jsonv2',
+        addressdetails: '1',
+        countrycodes: 'id',
+        limit: '5',
+        q,
+      });
+      const nomRes = await fetch(
+        `https://nominatim.openstreetmap.org/search?${params.toString()}`,
+        {
+          headers: {
+            'User-Agent': 'LokaRaya/1.0 (admin-curation-geocoder)',
+            Accept: 'application/json',
+            'Accept-Language': 'id,en',
+          },
+        }
+      );
+
+      if (!nomRes.ok) {
+        res.status(nomRes.status === 429 ? 429 : 502).json({
+          error:
+            nomRes.status === 429
+              ? 'Layanan geocoding Nominatim sedang sibuk. Gunakan klik peta secara langsung.'
+              : 'Gagal mengambil hasil geocoding dari OpenStreetMap Nominatim.',
+        });
+        return;
+      }
+
+      const items = (await nomRes.json()) as {
+        place_id?: number;
+        display_name?: string;
+        name?: string;
+        lat?: string;
+        lon?: string;
+        address?: Record<string, string | undefined>;
+      }[];
+
+      const results = (Array.isArray(items) ? items : [])
+        .map((item, idx) => {
+          const lat = Number(item.lat);
+          const lng = Number(item.lon);
+          if (!isValidStopCoord(lat, lng)) return null;
+          const addr = item.address ?? {};
+          const city =
+            addr.city ||
+            addr.town ||
+            addr.regency ||
+            addr.county ||
+            addr.municipality ||
+            '';
+          const region = addr.state || addr.province || addr.region || '';
+          const displayName = (item.display_name || '').trim();
+          const title = (
+            item.name ||
+            displayName.split(',')[0] ||
+            q
+          ).trim();
+          return {
+            id: String(item.place_id ?? idx),
+            displayName,
+            title: title.slice(0, 120),
+            address: displayName.slice(0, 240),
+            city: city.slice(0, 80),
+            region: region.slice(0, 80),
+            lat,
+            lng,
+          };
+        })
+        .filter((x): x is NonNullable<typeof x> => x !== null);
+
+      if (geocodeCache.size > 200) {
+        const oldestKey = geocodeCache.keys().next().value;
+        if (oldestKey) geocodeCache.delete(oldestKey);
+      }
+      geocodeCache.set(cacheKey, {
+        expiresAt: Date.now() + 10 * 60 * 1000,
+        results,
+      });
+
+      res.json({results});
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      console.error('Geocoding proxy error (/api/geocode):', msg);
+      res.status(502).json({
+        error:
+          'Layanan geocoding sementara tidak tersedia. Anda tetap dapat memilih koordinat langsung di peta.',
+      });
+    }
+  });
+
+  // --- Open-Meteo Open-Source Weather Forecast Proxy (15-min TTL Cache) ---
+  const weatherCache = new Map<
+    string,
+    {expiresAt: number; payload: Record<string, unknown>}
+  >();
+
+  app.get('/api/weather', async (req: Request, res: Response) => {
+    const lat = Number(req.query.lat);
+    const lng = Number(req.query.lng);
+
+    if (!isValidStopCoord(lat, lng)) {
+      res.status(400).json({
+        error: 'Koordinat lokasi tidak valid untuk mengambil prakiraan cuaca.',
+      });
+      return;
+    }
+
+    const cacheKey = `${lat.toFixed(2)},${lng.toFixed(2)}`;
+    const cached = weatherCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      res.json(cached.payload);
+      return;
+    }
+
+    try {
+      const params = new URLSearchParams({
+        latitude: lat.toFixed(4),
+        longitude: lng.toFixed(4),
+        daily: [
+          'weather_code',
+          'temperature_2m_max',
+          'temperature_2m_min',
+          'precipitation_probability_max',
+          'wind_speed_10m_max',
+          'relative_humidity_2m_mean',
+        ].join(','),
+        forecast_days: '3',
+        timezone: 'auto',
+      });
+
+      const meteoRes = await fetch(
+        `https://api.open-meteo.com/v1/forecast?${params.toString()}`,
+        {
+          headers: {Accept: 'application/json'},
+          signal: AbortSignal.timeout(6000),
+        }
+      );
+
+      if (!meteoRes.ok) {
+        res.status(502).json({
+          error: 'Layanan prakiraan cuaca Open-Meteo sedang sibuk. Coba lagi sesaat lagi.',
+        });
+        return;
+      }
+
+      const data = (await meteoRes.json()) as Record<string, unknown>;
+      if (weatherCache.size > 250) {
+        const oldestKey = weatherCache.keys().next().value;
+        if (oldestKey) weatherCache.delete(oldestKey);
+      }
+      weatherCache.set(cacheKey, {
+        expiresAt: Date.now() + 15 * 60 * 1000,
+        payload: data,
+      });
+
+      res.json(data);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      console.error('Weather proxy error (/api/weather):', msg);
+      res.status(502).json({
+        error: 'Gagal terhubung ke layanan prakiraan cuaca Open-Meteo.',
+      });
+    }
+  });
+
   if (process.env.NODE_ENV !== 'production') {
     const {createServer: createViteServer} = await import('vite');
     const vite = await createViteServer({

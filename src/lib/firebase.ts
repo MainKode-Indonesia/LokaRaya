@@ -14,6 +14,7 @@ import type {
   DestinationInput,
   EngagementAction,
   ItineraryDayInput,
+  PackingChecklistItem,
   ReviewInput,
 } from '../types/travel';
 
@@ -122,8 +123,10 @@ export function buildDestinationPayload(
     .filter(Boolean)
     .slice(0, 8);
 
-  const clampedLat = Math.max(-90, Math.min(90, Number(input.lat) || -7.7956));
-  const clampedLng = Math.max(-180, Math.min(180, Number(input.lng) || 110.3695));
+  const parsedLat = Number(input.lat);
+  const parsedLng = Number(input.lng);
+  const clampedLat = Number.isFinite(parsedLat) ? Math.max(-90, Math.min(90, parsedLat)) : 0;
+  const clampedLng = Number.isFinite(parsedLng) ? Math.max(-180, Math.min(180, parsedLng)) : 0;
   const clampedCost = Math.max(0, Math.min(100000000, Math.round(Number(input.estimatedCostIdr) || 0)));
   const clampedDuration = Math.max(1, Math.min(30, Math.round(Number(input.estimatedDurationDays) || 1)));
 
@@ -213,6 +216,27 @@ export function buildItineraryDayPayload(input: ItineraryDayInput) {
     title: sanitizedTitle,
     destinationIds: sanitizedIds,
     notes: sanitizedNotes,
+    updatedAt: serverTimestamp(),
+  };
+}
+
+export function buildDestinationChecklistPayload(
+  destinationId: string,
+  items: PackingChecklistItem[]
+) {
+  const sanitizedItems = items
+    .map((item, idx) => ({
+      id: (item.id || `item-${idx + 1}`).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64) || `item-${idx + 1}`,
+      label: item.label.trim().slice(0, 80),
+      checked: Boolean(item.checked),
+      isCustom: Boolean(item.isCustom),
+    }))
+    .filter((item) => item.label.length >= 1)
+    .slice(0, 40);
+
+  return {
+    destinationId: destinationId.trim().slice(0, 128),
+    items: sanitizedItems,
     updatedAt: serverTimestamp(),
   };
 }

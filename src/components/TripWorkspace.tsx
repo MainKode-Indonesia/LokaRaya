@@ -1,4 +1,4 @@
-import React, {useState, useEffect, useMemo} from 'react';
+import React, {lazy, Suspense, useState, useEffect, useMemo} from 'react';
 import {User} from 'firebase/auth';
 import {
   collection,
@@ -29,6 +29,7 @@ import {
   X,
 } from 'lucide-react';
 import {db, handleFirestoreError, OperationType} from '../lib/firebase';
+import {hasValidDestinationCoords} from '../lib/maps';
 import {
   Trip,
   PreparationItem,
@@ -40,6 +41,10 @@ import {
   Destination,
   formatIdr,
 } from '../types/travel';
+
+const LazyLokaRayaMap = lazy(() =>
+  import('./map/LokaRayaMap').then((m) => ({default: m.LokaRayaMap}))
+);
 
 interface TripWorkspaceProps {
   trip: Trip;
@@ -244,6 +249,22 @@ export function TripWorkspace({
     preparationItems.length > 0
       ? Math.round((prepCompletedCount / preparationItems.length) * 100)
       : 0;
+
+  const tripItineraryStops = useMemo(() => {
+    const seen = new Set<string>();
+    const stops: Destination[] = [];
+    itineraryDays.forEach((day) => {
+      day.destinationIds.forEach((id) => {
+        if (seen.has(id)) return;
+        const found = destinations.find((d) => d.id === id);
+        if (found && hasValidDestinationCoords(found)) {
+          seen.add(id);
+          stops.push(found);
+        }
+      });
+    });
+    return stops;
+  }, [itineraryDays, destinations]);
 
   // Handle Journal photo upload
   const handlePhotoFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -968,6 +989,31 @@ export function TripWorkspace({
               Tambah Hari
             </button>
           </div>
+
+          {tripItineraryStops.length > 0 && (
+            <div className="bg-white border border-slate-200 rounded-2xl p-4 space-y-3">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-semibold text-slate-900">
+                  Peta Sebaran Destinasi Trip ({tripItineraryStops.length} lokasi)
+                </span>
+                <span className="text-slate-500">OpenStreetMap</span>
+              </div>
+              <Suspense
+                fallback={
+                  <div className="h-[320px] w-full rounded-xl border border-slate-200 bg-slate-100 animate-pulse flex items-center justify-center text-xs text-slate-500">
+                    Memuat peta destinasi trip...
+                  </div>
+                }
+              >
+                <LazyLokaRayaMap
+                  routeStops={tripItineraryStops}
+                  showStopConnector={true}
+                  enableClustering={false}
+                  heightClass="h-[320px]"
+                />
+              </Suspense>
+            </div>
+          )}
 
           {itineraryDays.length === 0 ? (
             <div className="bg-white border border-slate-200 rounded-2xl p-12 text-center space-y-3">

@@ -1,6 +1,5 @@
 import React, {useEffect, useMemo, useState} from 'react';
 import type {User} from 'firebase/auth';
-import {useMapsLibrary} from '@vis.gl/react-google-maps';
 import {
   addDoc,
   collection,
@@ -12,17 +11,13 @@ import {
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
-  Clock,
-  Compass,
   Download,
   FileSpreadsheet,
-  Layers,
   KeyRound,
   Lock,
   LogOut,
   MapPin,
   Plus,
-  PlusCircle,
   Search,
   ShieldCheck,
   Star,
@@ -35,26 +30,20 @@ import {
   handleFirestoreError,
   OperationType,
 } from '../lib/firebase';
-import {getGoogleMapsApiKey, useAutocompleteSuggestions} from '../lib/maps';
+import {hasValidDestinationCoords} from '../lib/maps';
 import {
-  ACTIVITY_OPTIONS,
-  BUDGET_OPTIONS,
-  CATEGORY_OPTIONS,
   CURATED_COVER_IMAGES,
   formatIdr,
   getBudgetLabel,
   getCategoryLabel,
-  getDefaultCoverForCategory,
   type BudgetTier,
   type Destination,
   type DestinationInput,
   type DestinationStatus,
   type HolidayCategory,
-  type LivePlaceResult,
   type Review,
 } from '../types/travel';
-import {ExploreMap} from './ExploreMap';
-import {PlacesDiscoveryPanel} from './PlacesDiscoveryPanel';
+import {AdminDestinationEditor} from './AdminDestinationEditor';
 
 export interface AdminSession {
   token: string;
@@ -69,8 +58,6 @@ interface AdminDashboardProps {
   onAdminLogout: () => void;
   destinations: Destination[];
   reviews: Review[];
-  prefillPlace?: LivePlaceResult | null;
-  onClearPrefill?: () => void;
   onRequestSignIn: () => void;
 }
 
@@ -89,128 +76,9 @@ const EMPTY_FORM: DestinationInput = {
   visitTips: '',
   openHours: '07:00 – 18:00 WIB',
   imageUrl: CURATED_COVER_IMAGES[0].url,
-  lat: -7.7956,
-  lng: 110.3695,
+  lat: 0,
+  lng: 0,
   status: 'active',
-};
-
-const AdminPlacesAutocomplete: React.FC<{
-  onApplyPlace: (data: {
-    title: string;
-    address: string;
-    city: string;
-    region: string;
-    placeId: string;
-    lat: number;
-    lng: number;
-  }) => void;
-  onError: (msg: string) => void;
-}> = ({onApplyPlace, onError}) => {
-  const placesLib = useMapsLibrary('places');
-  const [placeSearchInput, setPlaceSearchInput] = useState('');
-  const {suggestions, isLoading: suggestionsLoading, resetSession} =
-    useAutocompleteSuggestions(placeSearchInput, {
-      language: 'id',
-      region: 'id',
-    });
-
-  const handleSelectSuggestion = async (
-    suggestion: google.maps.places.AutocompleteSuggestion
-  ) => {
-    if (!placesLib || !suggestion.placePrediction) return;
-    try {
-      const place = suggestion.placePrediction.toPlace();
-      await place.fetchFields({
-        fields: [
-          'id',
-          'displayName',
-          'formattedAddress',
-          'location',
-          'addressComponents',
-        ],
-      });
-
-      let city = '';
-      let region = '';
-      place.addressComponents?.forEach((comp) => {
-        if (
-          comp.types.includes('administrative_area_level_2') ||
-          comp.types.includes('locality')
-        ) {
-          city = comp.longText ?? city;
-        }
-        if (comp.types.includes('administrative_area_level_1')) {
-          region = comp.longText ?? region;
-        }
-      });
-
-      onApplyPlace({
-        title: place.displayName ?? '',
-        address: place.formattedAddress ?? '',
-        city,
-        region,
-        placeId: place.id ?? '',
-        lat: place.location ? place.location.lat() : -7.7956,
-        lng: place.location ? place.location.lng() : 110.3695,
-      });
-      setPlaceSearchInput('');
-      resetSession();
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (msg.includes('RESOURCE_EXHAUSTED') || msg.includes('OVER_QUERY_LIMIT')) {
-        window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
-      }
-      onError('Gagal mengambil detail lokasi dari Google Places.');
-    }
-  };
-
-  return (
-    <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-2.5">
-      <label
-        htmlFor="admin-places-autocomplete"
-        className="text-xs font-semibold text-slate-900 block"
-      >
-        Isi Otomatis dari Google Places (Opsional)
-      </label>
-      <p className="text-xs text-slate-600">
-        Ketik nama tempat wisata untuk mengisi alamat, Place ID, dan koordinat GPS secara akurat.
-      </p>
-      <div className="relative">
-        <Search
-          className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2"
-          aria-hidden="true"
-        />
-        <input
-          id="admin-places-autocomplete"
-          type="text"
-          value={placeSearchInput}
-          onChange={(e) => setPlaceSearchInput(e.target.value)}
-          placeholder="Cari lokasi di Google Maps (mis. Taman Nasional Komodo)..."
-          className="w-full pl-9 pr-3 py-2 text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-teal-700"
-        />
-        {suggestionsLoading && (
-          <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs text-slate-400">
-            Mencari...
-          </span>
-        )}
-        {suggestions.length > 0 && (
-          <ul className="absolute z-20 mt-1 w-full bg-white border border-slate-200 rounded-lg shadow-lg max-h-60 overflow-y-auto divide-y divide-slate-100">
-            {suggestions.map((s, idx) => (
-              <li key={s.placePrediction?.placeId ?? idx}>
-                <button
-                  type="button"
-                  onClick={() => void handleSelectSuggestion(s)}
-                  className="w-full text-left px-3.5 py-2.5 text-sm hover:bg-teal-50 transition-colors cursor-pointer"
-                >
-                  {s.placePrediction?.text.text}
-                </button>
-              </li>
-            ))}
-          </ul>
-        )}
-      </div>
-    </div>
-  );
 };
 
 export const AdminDashboard: React.FC<AdminDashboardProps> = ({
@@ -221,13 +89,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   onAdminLogout,
   destinations,
   reviews,
-  prefillPlace,
-  onClearPrefill,
   onRequestSignIn,
 }) => {
-  const hasMapsKey = Boolean(getGoogleMapsApiKey());
   const [activeTab, setActiveTab] = useState<
-    'destinations' | 'form' | 'import-bulk' | 'places-panel' | 'reviews'
+    'destinations' | 'form' | 'import-bulk' | 'reviews'
   >('destinations');
   const [editingId, setEditingId] = useState<string | null>(null);
   const [formState, setFormState] = useState<DestinationInput>(EMPTY_FORM);
@@ -243,10 +108,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [bulkImporting, setBulkImporting] = useState(false);
   const [bulkResultMsg, setBulkResultMsg] = useState<string | null>(null);
 
-  const sampleBulkData = `Pantai Pink Lombok, Lombok Timur, Nusa Tenggara Barat, pantai, hemat, 200000, Pantai pasir merah muda eksotis dengan air jernih., Desa Sekaroh
-Air Terjun Tiu Kelep, Lombok Utara, Nusa Tenggara Barat, petualangan, hemat, 150000, Air terjun megah di kaki Gunung Rinjani., Senaru Bayan
-Desa Adat Sade, Lombok Tengah, Nusa Tenggara Barat, budaya, hemat, 100000, Desa tradisional suku Sasak dengan arsitektur unik rumah bale., Rembitan Pujut
-Kawasan Kuliner Selong Belanak, Lombok Tengah, Nusa Tenggara Barat, kuliner, menengah, 350000, Sentra kuliner hidangan laut segar tepi pantai., Selong Belanak`;
+  const sampleBulkData = `Pantai Pink Lombok, Lombok Timur, Nusa Tenggara Barat, pantai, hemat, 200000, Pantai pasir merah muda eksotis dengan air jernih., Desa Sekaroh, 1, -8.8495, 116.5653
+Air Terjun Tiu Kelep, Lombok Utara, Nusa Tenggara Barat, petualangan, hemat, 150000, Air terjun megah di kaki Gunung Rinjani., Senaru Bayan, 1, -8.3016, 116.4041
+Desa Adat Sade, Lombok Tengah, Nusa Tenggara Barat, budaya, hemat, 100000, Desa tradisional suku Sasak dengan arsitektur unik rumah bale., Rembitan Pujut, 1, -8.8394, 116.2921
+Kawasan Kuliner Selong Belanak, Lombok Tengah, Nusa Tenggara Barat, kuliner, menengah, 350000, Sentra kuliner hidangan laut segar tepi pantai., Selong Belanak, 1, -8.8722, 116.1615`;
 
   const parsedBulkRows = useMemo(() => {
     if (!bulkText.trim()) return [];
@@ -261,6 +126,24 @@ Kawasan Kuliner Selong Belanak, Lombok Tengah, Nusa Tenggara Barat, kuliner, men
       const costRaw = Number((cols[5] ?? '200000').replace(/[^0-9]/g, '')) || 200000;
       const desc = (cols[6] ?? 'Destinasi wisata pilihan kurator LokaRaya.').trim();
       const addr = (cols[7] ?? `${city}, ${region}`).trim();
+      const durationRaw = Number((cols[8] ?? '1').replace(/[^0-9]/g, ''));
+      const estimatedDurationDays = Number.isFinite(durationRaw) && durationRaw >= 1
+        ? Math.min(30, Math.round(durationRaw))
+        : 1;
+
+      const parsedLat = Number((cols[9] ?? '').trim());
+      const parsedLng = Number((cols[10] ?? '').trim());
+      const hasExplicitCoords =
+        cols[9] !== undefined &&
+        cols[10] !== undefined &&
+        cols[9].trim() !== '' &&
+        cols[10].trim() !== '' &&
+        Number.isFinite(parsedLat) &&
+        Number.isFinite(parsedLng) &&
+        parsedLat >= -90 &&
+        parsedLat <= 90 &&
+        parsedLng >= -180 &&
+        parsedLng <= 180;
 
       const category = ['pantai', 'pegunungan', 'budaya', 'kuliner', 'keluarga', 'petualangan'].includes(catRaw)
         ? (catRaw as HolidayCategory)
@@ -277,14 +160,14 @@ Kawasan Kuliner Selong Belanak, Lombok Tengah, Nusa Tenggara Barat, kuliner, men
         category,
         budgetTier,
         estimatedCostIdr: costRaw,
-        estimatedDurationDays: 1,
+        estimatedDurationDays,
         activities: ['Fotografi', 'Eksplorasi Alam'],
         description: desc,
         visitTips: 'Datang pagi hari untuk pencahayaan terbaik.',
         openHours: '08:00 – 17:00 WITA',
         imageUrl: CURATED_COVER_IMAGES[0].url,
-        lat: -8.4095 + (Math.random() - 0.5) * 0.4,
-        lng: 115.1889 + (Math.random() - 0.5) * 0.4,
+        lat: hasExplicitCoords ? parsedLat : 0,
+        lng: hasExplicitCoords ? parsedLng : 0,
         status: 'active' as DestinationStatus,
       };
     });
@@ -404,35 +287,6 @@ Kawasan Kuliner Selong Belanak, Lombok Tengah, Nusa Tenggara Barat, kuliner, men
     }
   };
 
-  useEffect(() => {
-    if (prefillPlace) {
-      const addressParts = prefillPlace.formattedAddress
-        .split(',')
-        .map((s) => s.trim())
-        .filter(Boolean);
-      const cityGuess =
-        addressParts.length >= 2 ? addressParts[addressParts.length - 3] || addressParts[0] : 'Indonesia';
-      const regionGuess =
-        addressParts.length >= 2 ? addressParts[addressParts.length - 2] || 'Nusantara' : 'Nusantara';
-
-      setEditingId(null);
-      setFormState({
-        ...EMPTY_FORM,
-        title: prefillPlace.displayName.slice(0, 120),
-        address: prefillPlace.formattedAddress.slice(0, 240) || prefillPlace.displayName,
-        city: cityGuess.slice(0, 80),
-        region: regionGuess.slice(0, 80),
-        placeId: prefillPlace.placeId,
-        lat: prefillPlace.lat,
-        lng: prefillPlace.lng,
-        description: `Destinasi wisata pilihan di ${cityGuess} dengan akses terverifikasi melalui peta LokaRaya.`,
-        imageUrl: prefillPlace.photoUrl || getDefaultCoverForCategory('pantai'),
-      });
-      setActiveTab('form');
-      onClearPrefill?.();
-    }
-  }, [prefillPlace, onClearPrefill]);
-
   const kpiStats = useMemo(() => {
     const totalDest = destinations.length;
     const activeDest = destinations.filter((d) => d.status === 'active').length;
@@ -464,7 +318,7 @@ Kawasan Kuliner Selong Belanak, Lombok Tengah, Nusa Tenggara Barat, kuliner, men
 
   useEffect(() => {
     setCurrentPage(1);
-  }, [searchTable, statusFilter]);
+  }, [searchTable, statusFilter, pageSize]);
 
   const totalPages = Math.max(1, Math.ceil(filteredDestinations.length / pageSize));
 
@@ -479,22 +333,19 @@ Kawasan Kuliner Selong Belanak, Lombok Tengah, Nusa Tenggara Barat, kuliner, men
     return filteredDestinations.slice(startIndex, startIndex + pageSize);
   }, [filteredDestinations, currentPage, pageSize]);
 
-  const handleToggleActivity = (act: string) => {
-    setFormState((prev) => {
-      const exists = prev.activities.includes(act);
-      if (exists) {
-        return {
-          ...prev,
-          activities:
-            prev.activities.length > 1
-              ? prev.activities.filter((item) => item !== act)
-              : prev.activities,
-        };
-      }
-      if (prev.activities.length >= 8) return prev;
-      return {...prev, activities: [...prev.activities, act]};
-    });
-  };
+  const pageNumbers = useMemo(() => {
+    if (totalPages <= 7) {
+      return Array.from({length: totalPages}, (_, i) => i + 1);
+    }
+    const pages: (number | 'ellipsis')[] = [1];
+    const start = Math.max(2, currentPage - 1);
+    const end = Math.min(totalPages - 1, currentPage + 1);
+    if (start > 2) pages.push('ellipsis');
+    for (let p = start; p <= end; p++) pages.push(p);
+    if (end < totalPages - 1) pages.push('ellipsis');
+    pages.push(totalPages);
+    return pages;
+  }, [currentPage, totalPages]);
 
   const handleStartNew = () => {
     setEditingId(null);
@@ -626,6 +477,7 @@ Kawasan Kuliner Selong Belanak, Lombok Tengah, Nusa Tenggara Barat, kuliner, men
         category: dest.category,
         budgetTier: dest.budgetTier,
         estimatedCostIdr: dest.estimatedCostIdr,
+        estimatedDurationDays: dest.estimatedDurationDays || 1,
         activities: dest.activities,
         description: dest.description,
         visitTips: dest.visitTips,
@@ -800,7 +652,7 @@ Kawasan Kuliner Selong Belanak, Lombok Tengah, Nusa Tenggara Barat, kuliner, men
             Dashboard Pengelola Destinasi
           </h2>
           <p className="text-sm text-slate-600">
-            Kelola katalog destinasi, impor data massal dari Spreadsheet / Word, jelajahi Google Places, dan moderasi ulasan.
+            Kelola katalog destinasi terkurasi, impor data massal dari Spreadsheet / Word, tetapkan koordinat di peta OpenStreetMap, dan moderasi ulasan.
           </p>
         </div>
 
@@ -932,17 +784,6 @@ Kawasan Kuliner Selong Belanak, Lombok Tengah, Nusa Tenggara Barat, kuliner, men
         </button>
         <button
           type="button"
-          onClick={() => setActiveTab('places-panel')}
-          className={`px-4 py-2 text-xs font-medium rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
-            activeTab === 'places-panel'
-              ? 'bg-white text-slate-900 shadow-xs'
-              : 'text-slate-600 hover:text-slate-900'
-          }`}
-        >
-          Eksplorasi Google Places
-        </button>
-        <button
-          type="button"
           onClick={() => setActiveTab('reviews')}
           className={`px-4 py-2 text-xs font-medium rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
             activeTab === 'reviews'
@@ -1010,475 +851,192 @@ Kawasan Kuliner Selong Belanak, Lombok Tengah, Nusa Tenggara Barat, kuliner, men
               </button>
             </div>
           ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse text-sm">
-                <thead>
-                  <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
-                    <th className="py-3 px-4">Destinasi</th>
-                    <th className="py-3 px-4">Kategori &amp; Lokasi</th>
-                    <th className="py-3 px-4">Budget / Hari</th>
-                    <th className="py-3 px-4">Status</th>
-                    <th className="py-3 px-4 text-right">Aksi</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {filteredDestinations.map((dest) => (
-                    <tr key={dest.id} className="hover:bg-slate-50/70">
-                      <td className="py-3 px-4">
-                        <div className="font-semibold text-slate-900">
-                          {dest.title}
-                        </div>
-                        <div className="text-xs text-slate-500 line-clamp-1">
-                          {dest.address}
-                        </div>
-                      </td>
-                      <td className="py-3 px-4 text-xs">
-                        <span className="font-medium text-teal-800">
-                          {getCategoryLabel(dest.category)}
+            <>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-sm">
+                  <thead>
+                    <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
+                      <th className="py-3 px-4">Destinasi</th>
+                      <th className="py-3 px-4">Kategori &amp; Lokasi</th>
+                      <th className="py-3 px-4">Budget &amp; Durasi</th>
+                      <th className="py-3 px-4">Status</th>
+                      <th className="py-3 px-4 text-right">Aksi</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {paginatedDestinations.map((dest) => {
+                      const hasCoords = hasValidDestinationCoords(dest);
+                      return (
+                      <tr key={dest.id} className="hover:bg-slate-50/70">
+                        <td className="py-3 px-4">
+                          <div className="font-semibold text-slate-900">
+                            {dest.title}
+                          </div>
+                          <div className="text-xs text-slate-500 line-clamp-1">
+                            {dest.address}
+                          </div>
+                          {!hasCoords && (
+                            <span className="mt-1 inline-flex items-center gap-1 text-[11px] font-medium text-amber-800 bg-amber-50 border border-amber-200 rounded px-1.5 py-0.5">
+                              <MapPin className="w-3 h-3" aria-hidden="true" />
+                              Koordinat belum diisi
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-3 px-4 text-xs">
+                          <span className="font-medium text-teal-800">
+                            {getCategoryLabel(dest.category)}
+                          </span>
+                          <div className="text-slate-500">
+                            {dest.city}, {dest.region}
+                          </div>
+                        </td>
+                        <td className="py-3 px-4 font-mono text-xs tabular-nums">
+                          {formatIdr(dest.estimatedCostIdr)}
+                          <div className="font-sans text-[11px] text-slate-500">
+                            {getBudgetLabel(dest.budgetTier)} · {dest.estimatedDurationDays || 1} hari
+                          </div>
+                        </td>
+                        <td className="py-3 px-4">
+                          <button
+                            type="button"
+                            onClick={() => void handleToggleStatus(dest)}
+                            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium cursor-pointer ${
+                              dest.status === 'active'
+                                ? 'bg-emerald-50 text-emerald-800 border border-emerald-200 hover:bg-emerald-100'
+                                : 'bg-amber-50 text-amber-800 border border-amber-200 hover:bg-amber-100'
+                            }`}
+                          >
+                            {dest.status === 'active' ? 'Aktif (Publik)' : 'Draft (Internal)'}
+                          </button>
+                        </td>
+                        <td className="py-3 px-4 text-right space-x-2 whitespace-nowrap">
+                          <button
+                            type="button"
+                            onClick={() => handleStartEdit(dest)}
+                            className="px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-md cursor-pointer"
+                          >
+                            Edit
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteDestination(dest.id)}
+                            className="px-2.5 py-1.5 text-xs font-medium text-rose-700 bg-rose-50 hover:bg-rose-100 rounded-md cursor-pointer"
+                          >
+                            Hapus
+                          </button>
+                        </td>
+                      </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+
+              {/* Pagination Controls */}
+              <div className="px-4 py-3 border-t border-slate-200 bg-slate-50/70 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-slate-600">
+                <div className="flex flex-wrap items-center gap-3 tabular-nums">
+                  <span>
+                    Menampilkan{' '}
+                    <strong className="font-semibold text-slate-900">
+                      {(currentPage - 1) * pageSize + 1}–
+                      {Math.min(currentPage * pageSize, filteredDestinations.length)}
+                    </strong>{' '}
+                    dari{' '}
+                    <strong className="font-semibold text-slate-900">
+                      {filteredDestinations.length}
+                    </strong>{' '}
+                    destinasi
+                  </span>
+
+                  <label className="inline-flex items-center gap-1.5 text-slate-600">
+                    <span>Per halaman:</span>
+                    <select
+                      aria-label="Jumlah destinasi per halaman"
+                      value={pageSize}
+                      onChange={(e) => setPageSize(Number(e.target.value))}
+                      className="px-2 py-1 text-xs bg-white border border-slate-200 rounded-md text-slate-800 focus:outline-none focus:border-teal-700"
+                    >
+                      {[5, 10, 20, 50].map((size) => (
+                        <option key={size} value={size}>
+                          {size}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+
+                <div className="flex items-center gap-1 self-end sm:self-auto">
+                  <button
+                    type="button"
+                    aria-label="Halaman sebelumnya"
+                    disabled={currentPage <= 1}
+                    onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-100 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                  >
+                    <ChevronLeft className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span className="hidden sm:inline">Sebelumnya</span>
+                  </button>
+
+                  <div className="flex items-center gap-1 tabular-nums">
+                    {pageNumbers.map((item, idx) =>
+                      item === 'ellipsis' ? (
+                        <span
+                          key={`ellipsis-${idx}`}
+                          className="px-2 py-1 text-slate-400 select-none"
+                        >
+                          …
                         </span>
-                        <div className="text-slate-500">
-                          {dest.city}, {dest.region}
-                        </div>
-                      </td>
-                      <td className="py-3 px-4 font-mono text-xs tabular-nums">
-                        {formatIdr(dest.estimatedCostIdr)}
-                        <div className="font-sans text-[11px] text-slate-500">
-                          {getBudgetLabel(dest.budgetTier)}
-                        </div>
-                      </td>
-                      <td className="py-3 px-4">
+                      ) : (
                         <button
+                          key={item}
                           type="button"
-                          onClick={() => void handleToggleStatus(dest)}
-                          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium cursor-pointer ${
-                            dest.status === 'active'
-                              ? 'bg-emerald-50 text-emerald-800 border border-emerald-200 hover:bg-emerald-100'
-                              : 'bg-amber-50 text-amber-800 border border-amber-200 hover:bg-amber-100'
+                          aria-current={item === currentPage ? 'page' : undefined}
+                          onClick={() => setCurrentPage(item)}
+                          className={`min-w-[30px] h-[30px] px-2 rounded-lg text-xs font-medium border transition-colors cursor-pointer ${
+                            item === currentPage
+                              ? 'bg-teal-700 border-teal-700 text-white font-semibold'
+                              : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-100'
                           }`}
                         >
-                          {dest.status === 'active' ? 'Aktif (Publik)' : 'Draft (Internal)'}
+                          {item}
                         </button>
-                      </td>
-                      <td className="py-3 px-4 text-right space-x-2">
-                        <button
-                          type="button"
-                          onClick={() => handleStartEdit(dest)}
-                          className="px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-md cursor-pointer"
-                        >
-                          Edit
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void handleDeleteDestination(dest.id)}
-                          className="px-2.5 py-1.5 text-xs font-medium text-rose-700 bg-rose-50 hover:bg-rose-100 rounded-md cursor-pointer"
-                        >
-                          Hapus
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                      )
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    aria-label="Halaman berikutnya"
+                    disabled={currentPage >= totalPages}
+                    onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-100 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                  >
+                    <span className="hidden sm:inline">Berikutnya</span>
+                    <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
+                  </button>
+                </div>
+              </div>
+            </>
           )}
         </div>
       )}
 
       {/* TAB 2: FORM TAMBAH / EDIT DESTINASI */}
       {activeTab === 'form' && (
-        <form onSubmit={(e) => void handleFormSubmit(e)} className="bg-white border border-slate-200 rounded-xl p-6 space-y-6">
-          <div className="flex items-center justify-between border-b border-slate-200 pb-4">
-            <div>
-              <h3 className="text-lg font-bold text-slate-900">
-                {editingId ? 'Edit Destinasi Wisata' : 'Form Tambah Destinasi Wisata Baru'}
-              </h3>
-              <p className="text-xs text-slate-500">
-                Lengkapi informasi detail lokasi, estimasi biaya, koordinat peta, dan gambar sampul.
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => setActiveTab('places-panel')}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-teal-800 bg-teal-50 hover:bg-teal-100 border border-teal-200 rounded-lg cursor-pointer"
-            >
-              <Compass className="w-3.5 h-3.5" aria-hidden="true" />
-              Cari dari Google Places
-            </button>
-          </div>
-
-          {hasMapsKey && (
-            <AdminPlacesAutocomplete
-              onApplyPlace={(data) => {
-                setFormState((prev) => ({
-                  ...prev,
-                  title: data.title || prev.title,
-                  address: data.address || prev.address,
-                  city: data.city || prev.city,
-                  region: data.region || prev.region,
-                  placeId: data.placeId || prev.placeId,
-                  lat: data.lat,
-                  lng: data.lng,
-                }));
-                setFeedback({
-                  type: 'ok',
-                  text: `Berhasil memuat detail lokasi "${data.title}" dari Google Places.`,
-                });
-              }}
-              onError={(msg) => setFeedback({type: 'err', text: msg})}
-            />
-          )}
-
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-            {/* Left Fields */}
-            <div className="lg:col-span-7 space-y-4">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label className="text-xs font-medium text-slate-700 block mb-1">
-                    Nama Destinasi *
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    maxLength={120}
-                    value={formState.title}
-                    onChange={(e) =>
-                      setFormState((p) => ({...p, title: e.target.value}))
-                    }
-                    placeholder="mis. Candi Borobudur"
-                    className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-teal-700"
-                  />
-                </div>
-                <div>
-                  <label className="text-xs font-medium text-slate-700 block mb-1">
-                    Kota / Kabupaten *
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    maxLength={80}
-                    value={formState.city}
-                    onChange={(e) =>
-                      setFormState((p) => ({...p, city: e.target.value}))
-                    }
-                    placeholder="mis. Magelang"
-                    className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-teal-700"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label className="text-xs font-medium text-slate-700 block mb-1">
-                    Provinsi / Kawasan *
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    maxLength={80}
-                    value={formState.region}
-                    onChange={(e) =>
-                      setFormState((p) => ({...p, region: e.target.value}))
-                    }
-                    placeholder="mis. Jawa Tengah"
-                    className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-teal-700"
-                  />
-                </div>
-                <div>
-                  <label className="text-xs font-medium text-slate-700 block mb-1">
-                    Alamat Lengkap *
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    maxLength={240}
-                    value={formState.address}
-                    onChange={(e) =>
-                      setFormState((p) => ({...p, address: e.target.value}))
-                    }
-                    placeholder="Jl. Badrawati, Borobudur"
-                    className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-teal-700"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                <div>
-                  <label className="text-xs font-medium text-slate-700 block mb-1">
-                    Kategori Liburan
-                  </label>
-                  <select
-                    value={formState.category}
-                    onChange={(e) =>
-                      setFormState((p) => ({
-                        ...p,
-                        category: e.target.value as HolidayCategory,
-                      }))
-                    }
-                    className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white focus:outline-none focus:border-teal-700"
-                  >
-                    {CATEGORY_OPTIONS.map((cat) => (
-                      <option key={cat.value} value={cat.value}>
-                        {cat.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="text-xs font-medium text-slate-700 block mb-1">
-                    Tier Budget
-                  </label>
-                  <select
-                    value={formState.budgetTier}
-                    onChange={(e) =>
-                      setFormState((p) => ({
-                        ...p,
-                        budgetTier: e.target.value as BudgetTier,
-                      }))
-                    }
-                    className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white focus:outline-none focus:border-teal-700"
-                  >
-                    {BUDGET_OPTIONS.map((b) => (
-                      <option key={b.value} value={b.value}>
-                        {b.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="text-xs font-medium text-slate-700 block mb-1">
-                    Estimasi Biaya / Hari (IDR) *
-                  </label>
-                  <input
-                    type="number"
-                    min={0}
-                    max={100000000}
-                    step={10000}
-                    required
-                    value={formState.estimatedCostIdr}
-                    onChange={(e) =>
-                      setFormState((p) => ({
-                        ...p,
-                        estimatedCostIdr: Number(e.target.value),
-                      }))
-                    }
-                    className="w-full px-3 py-2 text-sm font-mono tabular-nums border border-slate-200 rounded-lg focus:outline-none focus:border-teal-700"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="text-xs font-medium text-slate-700 block mb-1">
-                  Jam Operasional
-                </label>
-                <input
-                  type="text"
-                  maxLength={120}
-                  value={formState.openHours}
-                  onChange={(e) =>
-                    setFormState((p) => ({...p, openHours: e.target.value}))
-                  }
-                  placeholder="07:00 – 18:00 WIB"
-                  className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-teal-700"
-                />
-              </div>
-
-              <div>
-                <span className="text-xs font-medium text-slate-700 block mb-1.5">
-                  Preferensi Kegiatan (pilih minimal 1)
-                </span>
-                <div className="flex flex-wrap gap-1.5">
-                  {ACTIVITY_OPTIONS.map((act) => {
-                    const active = formState.activities.includes(act);
-                    return (
-                      <button
-                        key={act}
-                        type="button"
-                        onClick={() => handleToggleActivity(act)}
-                        className={`px-3 py-1.5 text-xs rounded-lg border transition-colors cursor-pointer ${
-                          active
-                            ? 'bg-teal-700 border-teal-700 text-white font-medium'
-                            : 'bg-white border-slate-200 text-slate-600 hover:text-slate-900'
-                        }`}
-                      >
-                        {act}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <div>
-                <label className="text-xs font-medium text-slate-700 block mb-1">
-                  Deskripsi Destinasi *
-                </label>
-                <textarea
-                  rows={4}
-                  required
-                  maxLength={2000}
-                  value={formState.description}
-                  onChange={(e) =>
-                    setFormState((p) => ({...p, description: e.target.value}))
-                  }
-                  placeholder="Jelaskan daya tarik utama, fasilitas, serta pengalaman yang ditawarkan..."
-                  className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-teal-700"
-                />
-              </div>
-
-              <div>
-                <label className="text-xs font-medium text-slate-700 block mb-1">
-                  Tips Kunjungan
-                </label>
-                <input
-                  type="text"
-                  maxLength={600}
-                  value={formState.visitTips}
-                  onChange={(e) =>
-                    setFormState((p) => ({...p, visitTips: e.target.value}))
-                  }
-                  placeholder="Misal: Kunjungi antara April–September saat cuaca cerah."
-                  className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-teal-700"
-                />
-              </div>
-            </div>
-
-            {/* Right Map Picker & Cover Image */}
-            <div className="lg:col-span-5 space-y-4">
-              <div className="space-y-2">
-                <span className="text-xs font-medium text-slate-700 block">
-                  Titik Koordinat Peta
-                </span>
-                <ExploreMap
-                  destinations={[]}
-                  pickMode={true}
-                  pickedCoords={{lat: formState.lat, lng: formState.lng}}
-                  onPickCoordinate={(lat, lng) =>
-                    setFormState((p) => ({...p, lat, lng}))
-                  }
-                  heightClass="h-[260px]"
-                />
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="text-[11px] text-slate-500 block mb-0.5">
-                      Latitude
-                    </label>
-                    <input
-                      type="number"
-                      step="any"
-                      min={-90}
-                      max={90}
-                      required
-                      value={formState.lat}
-                      onChange={(e) =>
-                        setFormState((p) => ({...p, lat: Number(e.target.value)}))
-                      }
-                      className="w-full px-3 py-1.5 text-xs font-mono tabular-nums border border-slate-200 rounded-lg"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-[11px] text-slate-500 block mb-0.5">
-                      Longitude
-                    </label>
-                    <input
-                      type="number"
-                      step="any"
-                      min={-180}
-                      max={180}
-                      required
-                      value={formState.lng}
-                      onChange={(e) =>
-                        setFormState((p) => ({...p, lng: Number(e.target.value)}))
-                      }
-                      className="w-full px-3 py-1.5 text-xs font-mono tabular-nums border border-slate-200 rounded-lg"
-                    />
-                  </div>
-                </div>
-              </div>
-
-              <div className="space-y-2">
-                <label className="text-xs font-medium text-slate-700 block">
-                  Foto Sampul Destinasi
-                </label>
-                <div className="grid grid-cols-5 gap-2">
-                  {CURATED_COVER_IMAGES.map((preset) => (
-                    <button
-                      key={preset.url}
-                      type="button"
-                      title={preset.label}
-                      onClick={() =>
-                        setFormState((p) => ({...p, imageUrl: preset.url}))
-                      }
-                      className={`aspect-[4/3] rounded-lg overflow-hidden border-2 cursor-pointer ${
-                        formState.imageUrl === preset.url
-                          ? 'border-teal-700'
-                          : 'border-slate-200 opacity-75 hover:opacity-100'
-                      }`}
-                    >
-                      <img
-                        src={preset.url}
-                        alt={preset.label}
-                        className="w-full h-full object-cover"
-                      />
-                    </button>
-                  ))}
-                </div>
-                <input
-                  type="text"
-                  maxLength={500}
-                  value={formState.imageUrl}
-                  onChange={(e) =>
-                    setFormState((p) => ({...p, imageUrl: e.target.value}))
-                  }
-                  placeholder="/src/assets/images/... atau URL gambar HTTPS"
-                  className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg focus:outline-none focus:border-teal-700"
-                />
-              </div>
-
-              <div>
-                <label className="text-xs font-medium text-slate-700 block mb-1">
-                  Status Publikasi
-                </label>
-                <select
-                  value={formState.status}
-                  onChange={(e) =>
-                    setFormState((p) => ({
-                      ...p,
-                      status: e.target.value as DestinationStatus,
-                    }))
-                  }
-                  className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white focus:outline-none focus:border-teal-700"
-                >
-                  <option value="active">Aktif (Terbitkan ke Publik)</option>
-                  <option value="draft">Draft (Simpan Internal)</option>
-                </select>
-              </div>
-            </div>
-          </div>
-
-          <div className="pt-4 border-t border-slate-200 flex items-center justify-end gap-3">
-            <button
-              type="button"
-              onClick={() => {
-                setEditingId(null);
-                setFormState(EMPTY_FORM);
-                setActiveTab('destinations');
-              }}
-              className="px-4 py-2 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg cursor-pointer"
-            >
-              Batal
-            </button>
-            <button
-              type="submit"
-              disabled={saving}
-              className="px-5 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 disabled:opacity-50 rounded-lg cursor-pointer"
-            >
-              {saving
-                ? 'Menyimpan...'
-                : editingId
-                ? 'Perbarui Destinasi'
-                : 'Simpan Destinasi'}
-            </button>
-          </div>
-        </form>
+        <AdminDestinationEditor
+          editingId={editingId}
+          formState={formState}
+          setFormState={setFormState}
+          adminToken={adminSession.token}
+          saving={saving}
+          onSubmit={handleFormSubmit}
+          onCancel={() => {
+            setEditingId(null);
+            setFormState(EMPTY_FORM);
+            setActiveTab('destinations');
+          }}
+          onFeedback={setFeedback}
+        />
       )}
 
       {/* TAB 3: BULK IMPORT FROM SHEET / WORD / CSV */}
@@ -1501,7 +1059,7 @@ Kawasan Kuliner Selong Belanak, Lombok Tengah, Nusa Tenggara Barat, kuliner, men
                   htmlFor="bulk-paste-textarea"
                   className="text-xs font-semibold text-slate-800 block"
                 >
-                  Data Baris (Format: Judul, Kota, Provinsi, Kategori, Budget, Biaya, Deskripsi)
+                  Data Baris (Judul, Kota, Provinsi, Kategori, Budget, Biaya, Deskripsi, Alamat, Durasi, Lat, Lng)
                 </label>
                 <button
                   type="button"
@@ -1583,39 +1141,7 @@ Kawasan Kuliner Selong Belanak, Lombok Tengah, Nusa Tenggara Barat, kuliner, men
         </div>
       )}
 
-      {/* TAB 4: GOOGLE PLACES DISCOVERY PANEL */}
-      {activeTab === 'places-panel' && hasMapsKey && (
-        <PlacesDiscoveryPanel
-          isAdmin={true}
-          onPlacesLoaded={() => {}}
-          onImportToCatalog={(place) => {
-            const addressParts = place.formattedAddress
-              .split(',')
-              .map((s) => s.trim())
-              .filter(Boolean);
-            const cityGuess =
-              addressParts.length >= 2 ? addressParts[addressParts.length - 3] || addressParts[0] : 'Indonesia';
-            const regionGuess =
-              addressParts.length >= 2 ? addressParts[addressParts.length - 2] || 'Nusantara' : 'Nusantara';
 
-            setEditingId(null);
-            setFormState({
-              ...EMPTY_FORM,
-              title: place.displayName.slice(0, 120),
-              address: place.formattedAddress.slice(0, 240) || place.displayName,
-              city: cityGuess.slice(0, 80),
-              region: regionGuess.slice(0, 80),
-              placeId: place.placeId,
-              lat: place.lat,
-              lng: place.lng,
-              description: `Destinasi wisata pilihan di ${cityGuess} dengan ulasan rating ${place.rating ?? 4.5}.`,
-              imageUrl: place.photoUrl || getDefaultCoverForCategory('pantai'),
-            });
-            setActiveTab('form');
-          }}
-          autoFetchOnMount={true}
-        />
-      )}
 
       {/* TAB 5: MODERATE REVIEWS */}
       {activeTab === 'reviews' && (

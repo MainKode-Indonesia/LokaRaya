@@ -1,13 +1,16 @@
-import React, {useEffect, useMemo, useState} from 'react';
+import React, {lazy, Suspense, useEffect, useMemo, useState} from 'react';
 import type {User} from 'firebase/auth';
 import {
   addDoc,
   collection,
   deleteDoc,
   doc,
+  onSnapshot,
+  setDoc,
   updateDoc,
 } from 'firebase/firestore';
 import {
+  Backpack,
   Bookmark,
   Calendar,
   CalendarPlus,
@@ -22,7 +25,10 @@ import {
   Edit3,
   ExternalLink,
   MapPin,
+  MessageCircle,
+  Plus,
   RefreshCw,
+  RotateCcw,
   Scale,
   Share2,
   Sparkles,
@@ -34,26 +40,40 @@ import {
   X,
 } from 'lucide-react';
 import {
+  buildDestinationChecklistPayload,
   buildReviewPayload,
   db,
   handleFirestoreError,
+  isValidDocumentId,
   OperationType,
 } from '../lib/firebase';
 import {
-  fetchMock3DayWeather,
+  getDeviceNavigationGeoUri,
+  getOpenStreetMapDirectionsUrl,
+  getOpenStreetMapViewUrl,
+  hasValidDestinationCoords,
+} from '../lib/maps';
+import {
+  fetch3DayWeatherForecast,
   type DestinationWeatherPreview,
   type WeatherConditionCode,
 } from '../lib/weather';
+
+const LazyLokaRayaMap = lazy(() =>
+  import('./map/LokaRayaMap').then((m) => ({default: m.LokaRayaMap}))
+);
 import {
   ACTIVITY_OPTIONS,
   formatIdr,
   getBudgetLabel,
   getCategoryLabel,
   getDefaultCoverForCategory,
+  getDefaultPackingChecklist,
   TRIP_TYPES,
   type Destination,
   type ItineraryDay,
   type LocalTravelTips,
+  type PackingChecklistItem,
   type Review,
   type TripType,
 } from '../types/travel';
@@ -112,11 +132,13 @@ export const DestinationDetailModal: React.FC<DestinationDetailModalProps> = ({
   const [tripFilter, setTripFilter] = useState<TripType | 'all'>('all');
   const [shareOpen, setShareOpen] = useState(false);
   const [copiedShare, setCopiedShare] = useState(false);
+  const [copiedCoords, setCopiedCoords] = useState(false);
 
-  // 3-Day Weather Forecast preview state
+  // 3-Day Weather Forecast (Open-Meteo Open-Source API) state
   const [weatherPreview, setWeatherPreview] =
     useState<DestinationWeatherPreview | null>(null);
   const [weatherLoading, setWeatherLoading] = useState(true);
+  const [weatherError, setWeatherError] = useState<string | null>(null);
 
   // Local Travel Tips (Gemini API) state
   const [tips, setTips] = useState<LocalTravelTips | null>(
@@ -131,6 +153,16 @@ export const DestinationDetailModal: React.FC<DestinationDetailModalProps> = ({
   );
   const [addingItinerary, setAddingItinerary] = useState(false);
   const [itineraryFeedback, setItineraryFeedback] = useState<string | null>(null);
+
+  // Packing Checklist (Checklist Perlengkapan) state
+  const [checklistItems, setChecklistItems] = useState<PackingChecklistItem[]>(() =>
+    getDefaultPackingChecklist(destination)
+  );
+  const [checklistLoading, setChecklistLoading] = useState(true);
+  const [checklistSaving, setChecklistSaving] = useState(false);
+  const [checklistSavedHint, setChecklistSavedHint] = useState(false);
+  const [checklistError, setChecklistError] = useState<string | null>(null);
+  const [newChecklistLabel, setNewChecklistLabel] = useState('');
 
   // Review form state
   const [editingReviewId, setEditingReviewId] = useState<string | null>(null);
@@ -205,8 +237,31 @@ export const DestinationDetailModal: React.FC<DestinationDetailModalProps> = ({
     }
   };
 
+  const loadWeatherForecast = async (forceRefresh = false, signal?: AbortSignal) => {
+    setWeatherLoading(true);
+    setWeatherError(null);
+    try {
+      const result = await fetch3DayWeatherForecast(destination, {
+        signal,
+        forceRefresh,
+      });
+      if (signal?.aborted) return;
+      setWeatherPreview(result.preview);
+      setWeatherError(result.error ?? null);
+    } catch (err: unknown) {
+      if (err instanceof DOMException && err.name === 'AbortError') return;
+      setWeatherPreview(null);
+      setWeatherError('Gagal memuat prakiraan cuaca 3 hari dari Open-Meteo.');
+    } finally {
+      if (!signal?.aborted) {
+        setWeatherLoading(false);
+      }
+    }
+  };
+
   useEffect(() => {
     setImgError(false);
+    setCopiedCoords(false);
     setItineraryFeedback(null);
     const cached = travelTipsCache.get(destination.id) ?? null;
     setTips(cached);
@@ -215,26 +270,206 @@ export const DestinationDetailModal: React.FC<DestinationDetailModalProps> = ({
       void fetchLocalTips(false);
     }
 
-    let cancelled = false;
-    setWeatherLoading(true);
-    void fetchMock3DayWeather(destination)
-      .then((preview) => {
-        if (!cancelled) {
-          setWeatherPreview(preview);
-          setWeatherLoading(false);
-        }
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setWeatherLoading(false);
-        }
-      });
+    const controller = new AbortController();
+    void loadWeatherForecast(false, controller.signal);
 
     return () => {
-      cancelled = true;
+      controller.abort();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [destination.id]);
+  }, [destination.id, destination.lat, destination.lng]);
+
+  // Subscribe to destination packing checklist (Firestore for signed-in users, localStorage fallback for guests)
+  useEffect(() => {
+    const localKey = `lokaraya_checklist_${destination.id}`;
+    setNewChecklistLabel('');
+    setChecklistError(null);
+    setChecklistSavedHint(false);
+
+    const readLocalChecklist = (): PackingChecklistItem[] => {
+      if (typeof window === 'undefined') {
+        return getDefaultPackingChecklist(destination);
+      }
+      try {
+        const raw = window.localStorage.getItem(localKey);
+        if (raw) {
+          const parsed = JSON.parse(raw) as unknown;
+          if (Array.isArray(parsed)) {
+            return parsed
+              .filter(
+                (item): item is PackingChecklistItem =>
+                  Boolean(item) &&
+                  typeof item === 'object' &&
+                  typeof (item as PackingChecklistItem).id === 'string' &&
+                  typeof (item as PackingChecklistItem).label === 'string'
+              )
+              .slice(0, 40)
+              .map((item) => ({
+                id: item.id,
+                label: item.label.trim().slice(0, 80),
+                checked: Boolean(item.checked),
+                isCustom: Boolean(item.isCustom),
+              }));
+          }
+        }
+      } catch {
+        // Ignore malformed localStorage cache
+      }
+      return getDefaultPackingChecklist(destination);
+    };
+
+    if (!user || !user.emailVerified || !isValidDocumentId(destination.id)) {
+      setChecklistItems(readLocalChecklist());
+      setChecklistLoading(false);
+      return;
+    }
+
+    setChecklistLoading(true);
+    const checklistRef = doc(
+      db,
+      'users',
+      user.uid,
+      'destinationChecklists',
+      destination.id
+    );
+
+    const unsub = onSnapshot(
+      checklistRef,
+      (snap) => {
+        if (snap.exists()) {
+          const data = snap.data() as {items?: unknown};
+          if (Array.isArray(data.items)) {
+            const loaded: PackingChecklistItem[] = data.items
+              .filter(
+                (item): item is PackingChecklistItem =>
+                  Boolean(item) &&
+                  typeof item === 'object' &&
+                  typeof (item as PackingChecklistItem).id === 'string' &&
+                  typeof (item as PackingChecklistItem).label === 'string'
+              )
+              .slice(0, 40)
+              .map((item) => ({
+                id: item.id,
+                label: item.label.trim().slice(0, 80),
+                checked: Boolean(item.checked),
+                isCustom: Boolean(item.isCustom),
+              }));
+            setChecklistItems(loaded);
+          } else {
+            setChecklistItems(getDefaultPackingChecklist(destination));
+          }
+        } else {
+          setChecklistItems(readLocalChecklist());
+        }
+        setChecklistLoading(false);
+      },
+      (err) => {
+        setChecklistLoading(false);
+        setChecklistError('Gagal memuat checklist perlengkapan dari akun Anda.');
+        try {
+          handleFirestoreError(
+            err,
+            OperationType.GET,
+            `users/${user.uid}/destinationChecklists/${destination.id}`
+          );
+        } catch {
+          // Error already logged cleanly by handleFirestoreError
+        }
+      }
+    );
+
+    return () => unsub();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [destination.id, destination.category, user]);
+
+  const persistChecklist = async (nextItems: PackingChecklistItem[]) => {
+    const trimmed = nextItems.slice(0, 40);
+    setChecklistItems(trimmed);
+    setChecklistError(null);
+
+    if (typeof window !== 'undefined') {
+      try {
+        window.localStorage.setItem(
+          `lokaraya_checklist_${destination.id}`,
+          JSON.stringify(trimmed)
+        );
+      } catch {
+        // Ignore storage quota errors
+      }
+    }
+
+    if (!user || !user.emailVerified || !isValidDocumentId(destination.id)) {
+      return;
+    }
+
+    setChecklistSaving(true);
+    try {
+      const checklistRef = doc(
+        db,
+        'users',
+        user.uid,
+        'destinationChecklists',
+        destination.id
+      );
+      const payload = buildDestinationChecklistPayload(destination.id, trimmed);
+      await setDoc(checklistRef, payload);
+      setChecklistSavedHint(true);
+      window.setTimeout(() => setChecklistSavedHint(false), 2000);
+    } catch (err) {
+      setChecklistError('Gagal menyimpan checklist perlengkapan ke Firestore.');
+      try {
+        handleFirestoreError(
+          err,
+          OperationType.WRITE,
+          `users/${user.uid}/destinationChecklists/${destination.id}`
+        );
+      } catch {
+        // Logged by handleFirestoreError
+      }
+    } finally {
+      setChecklistSaving(false);
+    }
+  };
+
+  const handleToggleChecklistItem = (itemId: string) => {
+    const next = checklistItems.map((item) =>
+      item.id === itemId ? {...item, checked: !item.checked} : item
+    );
+    void persistChecklist(next);
+  };
+
+  const handleAddChecklistItem = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleaned = newChecklistLabel.trim().slice(0, 80);
+    if (!cleaned || checklistItems.length >= 40) return;
+
+    const newItem: PackingChecklistItem = {
+      id: `custom-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+      label: cleaned,
+      checked: false,
+      isCustom: true,
+    };
+    setNewChecklistLabel('');
+    void persistChecklist([...checklistItems, newItem]);
+  };
+
+  const handleDeleteChecklistItem = (itemId: string) => {
+    const next = checklistItems.filter((item) => item.id !== itemId);
+    void persistChecklist(next);
+  };
+
+  const handleResetChecklistDefaults = () => {
+    void persistChecklist(getDefaultPackingChecklist(destination));
+  };
+
+  const checklistCheckedCount = useMemo(
+    () => checklistItems.filter((item) => item.checked).length,
+    [checklistItems]
+  );
+  const checklistProgressPct =
+    checklistItems.length > 0
+      ? Math.round((checklistCheckedCount / checklistItems.length) * 100)
+      : 0;
 
   const handleQuickAddItinerary = async () => {
     setAddingItinerary(true);
@@ -403,21 +638,35 @@ export const DestinationDetailModal: React.FC<DestinationDetailModalProps> = ({
     }
   };
 
-  const mapsDirectionsUrl = destination.placeId
-    ? `https://www.google.com/maps/search/?api=1&query=${destination.lat},${destination.lng}&query_place_id=${destination.placeId}`
-    : `https://www.google.com/maps/search/?api=1&query=${destination.lat},${destination.lng}`;
+  const hasCoords = hasValidDestinationCoords(destination);
+  const osmViewUrl = hasCoords
+    ? getOpenStreetMapViewUrl(destination.lat, destination.lng)
+    : null;
+  const osmDirectionsUrl = hasCoords
+    ? getOpenStreetMapDirectionsUrl(destination.lat, destination.lng)
+    : null;
+  const deviceGeoUri = hasCoords
+    ? getDeviceNavigationGeoUri(destination.lat, destination.lng, destination.title)
+    : null;
 
   const shareUrl = useMemo(() => {
     if (typeof window === 'undefined') return '';
     const url = new URL(window.location.href);
-    url.search = `?dest=${encodeURIComponent(destination.id)}`;
+    url.searchParams.set('dest', destination.id);
     url.hash = '';
     return url.toString();
   }, [destination.id]);
 
+  const currentPageUrl = useMemo(() => {
+    if (typeof window === 'undefined') return shareUrl;
+    return window.location.href || shareUrl;
+  }, [shareUrl]);
+
   const prefilledShareMessage = `Rekomendasi wisata LokaRaya: ${destination.title} (${destination.city}, ${destination.region}) — estimasi ${formatIdr(destination.estimatedCostIdr)}/hari. Cek detail lokasi, peta, dan tips perjalanan lokalnya di sini:`;
 
-  const fullShareText = `${prefilledShareMessage} ${shareUrl}`;
+  const fullShareText = `${prefilledShareMessage} ${currentPageUrl}`;
+  const whatsappShareText = `Halo! Rekomendasi destinasi wisata *${destination.title}* (${destination.city}, ${destination.region}) di LokaRaya.\nLihat detail, peta, dan rencana perjalanannya di sini: ${currentPageUrl}`;
+  const whatsappShareUrl = `https://wa.me/?text=${encodeURIComponent(whatsappShareText)}`;
 
   const handleCopyShare = async () => {
     try {
@@ -426,6 +675,39 @@ export const DestinationDetailModal: React.FC<DestinationDetailModalProps> = ({
       window.setTimeout(() => setCopiedShare(false), 2500);
     } catch {
       // Clipboard blocked in restricted context
+    }
+  };
+
+  const handleCopyCoordinates = async () => {
+    if (!hasCoords) return;
+    const coordText = `${destination.lat.toFixed(6)}, ${destination.lng.toFixed(6)}`;
+    let copied = false;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(coordText);
+        copied = true;
+      }
+    } catch {
+      // Fallback below
+    }
+    if (!copied && typeof document !== 'undefined') {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = coordText;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        copied = document.execCommand('copy');
+        document.body.removeChild(ta);
+      } catch {
+        copied = false;
+      }
+    }
+    if (copied) {
+      setCopiedCoords(true);
+      window.setTimeout(() => setCopiedCoords(false), 2500);
     }
   };
 
@@ -559,12 +841,13 @@ export const DestinationDetailModal: React.FC<DestinationDetailModalProps> = ({
 
               <div className="flex flex-wrap items-center gap-2">
                 <a
-                  href={`https://wa.me/?text=${encodeURIComponent(fullShareText)}`}
+                  href={whatsappShareUrl}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors"
                 >
-                  WhatsApp
+                  <MessageCircle className="w-3.5 h-3.5" aria-hidden="true" />
+                  Bagikan via WhatsApp
                   <ExternalLink className="w-3 h-3" aria-hidden="true" />
                 </a>
                 <a
@@ -665,14 +948,28 @@ export const DestinationDetailModal: React.FC<DestinationDetailModalProps> = ({
                     </span>
                   </div>
                   <div>
-                    <span className="text-xs text-slate-500">Rekomendasi Durasi</span>
-                    <div className="mt-0.5 flex items-baseline gap-1 tabular-nums">
-                      <span className="font-mono text-xl sm:text-2xl font-semibold text-teal-900">
-                        {destination.estimatedDurationDays || 1}
+                    <label
+                      htmlFor={`duration-detail-${destination.id}`}
+                      className="block text-xs font-medium text-slate-500"
+                    >
+                      Durasi (Hari)
+                    </label>
+                    <div className="mt-1 flex items-center gap-2">
+                      <input
+                        id={`duration-detail-${destination.id}`}
+                        type="number"
+                        readOnly
+                        aria-label="Durasi (Hari) yang disarankan"
+                        value={destination.estimatedDurationDays || 1}
+                        className="w-16 px-2.5 py-1.5 font-mono text-base font-semibold text-center text-teal-900 bg-white border border-slate-200 rounded-lg focus:outline-none tabular-nums cursor-default"
+                      />
+                      <span className="text-xs font-semibold text-slate-600 whitespace-nowrap">
+                        Hari disarankan
                       </span>
-                      <span className="text-xs font-semibold text-slate-600">Hari</span>
                     </div>
-                    <span className="text-xs text-slate-500">Waktu ideal eksplorasi</span>
+                    <span className="mt-1 block text-xs text-slate-500">
+                      Waktu ideal eksplorasi
+                    </span>
                   </div>
                 </div>
 
@@ -685,8 +982,36 @@ export const DestinationDetailModal: React.FC<DestinationDetailModalProps> = ({
                     <Clock className="w-4 h-4 text-slate-400 mt-0.5 shrink-0" aria-hidden="true" />
                     <span>{destination.openHours}</span>
                   </div>
-                  <div className="text-xs font-mono text-slate-500 tabular-nums">
-                    Koordinat: {destination.lat.toFixed(5)}, {destination.lng.toFixed(5)}
+                  <div className="flex items-center justify-between gap-2 pt-0.5">
+                    {hasCoords ? (
+                      <>
+                        <span className="text-xs font-mono text-slate-500 tabular-nums truncate">
+                          Koordinat: {destination.lat.toFixed(5)}, {destination.lng.toFixed(5)}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => void handleCopyCoordinates()}
+                          aria-label="Salin koordinat lokasi"
+                          className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-100 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                        >
+                          {copiedCoords ? (
+                            <>
+                              <Check className="w-3 h-3 text-emerald-700" aria-hidden="true" />
+                              <span className="text-emerald-800">Tersalin</span>
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="w-3 h-3" aria-hidden="true" />
+                              <span>Salin Koordinat</span>
+                            </>
+                          )}
+                        </button>
+                      </>
+                    ) : (
+                      <span className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-md px-2.5 py-1">
+                        Koordinat peta belum dilengkapi oleh admin.
+                      </span>
+                    )}
                   </div>
                 </div>
 
@@ -704,24 +1029,57 @@ export const DestinationDetailModal: React.FC<DestinationDetailModalProps> = ({
                 <div className="flex flex-wrap gap-2">
                   <button
                     type="button"
+                    disabled={!hasCoords}
                     onClick={() => {
                       onFocusMap(destination);
                       onClose();
                     }}
-                    className="flex-1 px-4 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+                    className="flex-1 px-4 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 disabled:opacity-50 disabled:cursor-not-allowed rounded-lg transition-colors whitespace-nowrap cursor-pointer"
                   >
                     Tampilkan di Peta
                   </button>
-                  <a
-                    href={mapsDirectionsUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap"
-                  >
-                    Rute Google Maps
-                    <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
-                  </a>
+                  {osmDirectionsUrl && (
+                    <a
+                      href={osmDirectionsUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap"
+                    >
+                      Petunjuk Arah
+                      <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                    </a>
+                  )}
+                  {osmViewUrl && (
+                    <a
+                      href={osmViewUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap"
+                    >
+                      OpenStreetMap
+                      <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                    </a>
+                  )}
+                  {deviceGeoUri && (
+                    <a
+                      href={deviceGeoUri}
+                      className="inline-flex items-center gap-1 px-3 py-2 text-xs font-medium text-teal-800 bg-teal-50 border border-teal-200 hover:bg-teal-100 rounded-lg transition-colors whitespace-nowrap sm:hidden"
+                    >
+                      Aplikasi Peta
+                    </a>
+                  )}
                 </div>
+
+                <a
+                  href={whatsappShareUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors whitespace-nowrap"
+                >
+                  <MessageCircle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  Bagikan via WhatsApp
+                  <ExternalLink className="w-3 h-3 shrink-0 opacity-85" aria-hidden="true" />
+                </a>
 
                 {/* Add to My Itinerary */}
                 <div className="pt-2 border-t border-slate-200 space-y-2">
@@ -790,7 +1148,49 @@ export const DestinationDetailModal: React.FC<DestinationDetailModalProps> = ({
             </div>
           </div>
 
-          {/* 3-Day Weather Forecast Preview */}
+          {/* Mini Location Map Preview */}
+          <div className="border-t border-slate-200 pt-6 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-base font-semibold text-slate-900 flex items-center gap-2">
+                <MapPin className="w-4 h-4 text-teal-700" aria-hidden="true" />
+                Lokasi di Peta OpenStreetMap
+              </h3>
+              {hasCoords && osmViewUrl && (
+                <a
+                  href={osmViewUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 text-xs font-medium text-teal-800 hover:underline"
+                >
+                  Buka Peta Penuh
+                  <ExternalLink className="w-3 h-3" aria-hidden="true" />
+                </a>
+              )}
+            </div>
+            {hasCoords ? (
+              <Suspense
+                fallback={
+                  <div className="h-[220px] w-full rounded-xl border border-slate-200 bg-slate-100 animate-pulse flex items-center justify-center text-xs text-slate-500">
+                    Memuat pratinjau peta...
+                  </div>
+                }
+              >
+                <LazyLokaRayaMap
+                  destinations={[destination]}
+                  selectedDestinationId={destination.id}
+                  enableClustering={false}
+                  showUserLocationButton={false}
+                  heightClass="h-[220px]"
+                />
+              </Suspense>
+            ) : (
+              <div className="rounded-xl border border-dashed border-amber-300 bg-amber-50/70 px-4 py-5 text-center text-xs text-amber-900">
+                Pratinjau peta belum tersedia karena koordinat lokasi destinasi ini belum diisi.
+              </div>
+            )}
+          </div>
+
+          {/* 3-Day Weather Forecast (Open-Meteo Open-Source Weather API) */}
           <div className="border-t border-slate-200 pt-6 space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2">
               <div className="space-y-0.5">
@@ -799,12 +1199,28 @@ export const DestinationDetailModal: React.FC<DestinationDetailModalProps> = ({
                   Prakiraan Cuaca 3 Hari ke Depan
                 </h3>
                 <p className="text-xs text-slate-500">
-                  Pratinjau kondisi cuaca di {destination.city} untuk membantu menentukan waktu kunjungan terbaik
+                  Data prakiraan cuaca langsung untuk {destination.city} guna membantu merencanakan waktu kunjungan
                 </p>
               </div>
-              <span className="text-[11px] text-slate-400">
-                Simulasi prakiraan cuaca lokal
-              </span>
+              <div className="flex items-center gap-2.5 self-start sm:self-auto">
+                <span className="text-[11px] text-slate-500">
+                  Sumber: Open-Meteo{weatherPreview?.timezoneLabel ? ` (${weatherPreview.timezoneLabel})` : ''}
+                </span>
+                {hasCoords && (
+                  <button
+                    type="button"
+                    disabled={weatherLoading}
+                    onClick={() => void loadWeatherForecast(true)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-md cursor-pointer disabled:opacity-50"
+                  >
+                    <RefreshCw
+                      className={`w-3 h-3 ${weatherLoading ? 'animate-spin' : ''}`}
+                      aria-hidden="true"
+                    />
+                    Perbarui
+                  </button>
+                )}
+              </div>
             </div>
 
             {weatherLoading ? (
@@ -812,16 +1228,29 @@ export const DestinationDetailModal: React.FC<DestinationDetailModalProps> = ({
                 {[1, 2, 3].map((idx) => (
                   <div
                     key={idx}
-                    className="h-32 rounded-xl bg-slate-100 border border-slate-200 animate-pulse"
+                    className="h-36 rounded-xl bg-slate-100 border border-slate-200 animate-pulse"
                   />
                 ))}
+              </div>
+            ) : weatherError ? (
+              <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <p className="text-xs text-amber-900">{weatherError}</p>
+                {hasCoords && (
+                  <button
+                    type="button"
+                    onClick={() => void loadWeatherForecast(true)}
+                    className="px-3 py-1.5 text-xs font-semibold text-amber-950 bg-white border border-amber-300 hover:bg-amber-100 rounded-lg whitespace-nowrap cursor-pointer"
+                  >
+                    Muat Ulang Cuaca
+                  </button>
+                )}
               </div>
             ) : weatherPreview ? (
               <div className="space-y-3">
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                   {weatherPreview.days.map((day) => (
                     <div
-                      key={day.dayLabel}
+                      key={day.isoDate}
                       className="border border-slate-200 rounded-xl p-4 bg-white space-y-3"
                     >
                       <div className="flex items-start justify-between gap-2">
@@ -856,10 +1285,11 @@ export const DestinationDetailModal: React.FC<DestinationDetailModalProps> = ({
                         <div className="flex items-center justify-between">
                           <span className="inline-flex items-center gap-1">
                             <Wind className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
-                            Angin / Lembap
+                            Angin{day.humidityPct !== null ? ' / Lembap' : ''}
                           </span>
                           <span className="font-mono font-medium text-slate-900">
-                            {day.windKmh} km/j · {day.humidityPct}%
+                            {day.windKmh} km/j
+                            {day.humidityPct !== null ? ` · ${day.humidityPct}%` : ''}
                           </span>
                         </div>
                         <div className="text-[11px] text-slate-500 pt-0.5">
@@ -876,6 +1306,172 @@ export const DestinationDetailModal: React.FC<DestinationDetailModalProps> = ({
                 </p>
               </div>
             ) : null}
+          </div>
+
+          {/* Customizable Packing Checklist (Checklist Perlengkapan) */}
+          <div className="border-t border-slate-200 pt-6 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="space-y-0.5">
+                <h3 className="text-base font-semibold text-slate-900 flex items-center gap-2">
+                  <Backpack className="w-4 h-4 text-teal-700" aria-hidden="true" />
+                  Checklist Perlengkapan
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Sesuaikan dan centang barang bawaan sebelum berangkat ke {destination.title}
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+                <span className="font-mono text-xs font-semibold text-teal-900 bg-teal-50 border border-teal-200 px-2.5 py-1 rounded-md tabular-nums">
+                  {checklistCheckedCount} / {checklistItems.length} siap ({checklistProgressPct}%)
+                </span>
+                <button
+                  type="button"
+                  onClick={handleResetChecklistDefaults}
+                  disabled={checklistSaving}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-slate-600 bg-white border border-slate-200 hover:bg-slate-50 rounded-md transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  <RotateCcw className="w-3 h-3" aria-hidden="true" />
+                  Reset Bawaan
+                </button>
+              </div>
+            </div>
+
+            {/* Progress bar & sync status */}
+            <div className="space-y-1.5">
+              <div className="h-2 w-full bg-slate-100 rounded-full overflow-hidden border border-slate-200/70">
+                <div
+                  className="h-full bg-teal-700 transition-all duration-300 rounded-full"
+                  style={{width: `${checklistProgressPct}%`}}
+                />
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                {user && user.emailVerified ? (
+                  <span className="text-slate-500">
+                    {checklistSaving
+                      ? 'Menyimpan perubahan ke Firestore...'
+                      : checklistSavedHint
+                      ? 'Tersimpan otomatis di akun Anda.'
+                      : 'Tersinkronisasi otomatis ke akun Google Anda.'}
+                  </span>
+                ) : (
+                  <span className="text-slate-500 flex flex-wrap items-center gap-1.5">
+                    Tersimpan lokal di perangkat ini.
+                    <button
+                      type="button"
+                      onClick={onRequestSignIn}
+                      className="font-semibold text-teal-800 hover:underline cursor-pointer"
+                    >
+                      Masuk Google untuk simpan otomatis di Firestore
+                    </button>
+                  </span>
+                )}
+                <span className="font-mono text-slate-400 tabular-nums">
+                  Maks. {checklistItems.length}/40 item
+                </span>
+              </div>
+            </div>
+
+            {checklistError && (
+              <p className="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-3 py-2">
+                {checklistError}
+              </p>
+            )}
+
+            {checklistLoading ? (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                {[1, 2, 3, 4].map((idx) => (
+                  <div
+                    key={idx}
+                    className="h-10 rounded-lg bg-slate-100 border border-slate-200 animate-pulse"
+                  />
+                ))}
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {checklistItems.length === 0 ? (
+                  <div className="text-center py-6 border border-dashed border-slate-200 rounded-xl text-xs text-slate-500">
+                    Belum ada perlengkapan di daftar ini. Tambahkan barang bawaan di bawah atau klik Reset Bawaan.
+                  </div>
+                ) : (
+                  <ul className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {checklistItems.map((item) => (
+                      <li
+                        key={item.id}
+                        className={`flex items-center justify-between gap-2 px-3 py-2 rounded-lg border transition-colors ${
+                          item.checked
+                            ? 'bg-teal-50/60 border-teal-200'
+                            : 'bg-white border-slate-200 hover:border-slate-300'
+                        }`}
+                      >
+                        <label className="flex items-center gap-2.5 flex-1 min-w-0 cursor-pointer select-none">
+                          <input
+                            type="checkbox"
+                            checked={item.checked}
+                            onChange={() => handleToggleChecklistItem(item.id)}
+                            className="w-4 h-4 rounded border-slate-300 text-teal-700 focus:ring-teal-700 shrink-0 cursor-pointer accent-teal-700"
+                          />
+                          <span
+                            className={`text-xs sm:text-sm truncate ${
+                              item.checked
+                                ? 'line-through text-slate-400'
+                                : 'text-slate-800 font-medium'
+                            }`}
+                            title={item.label}
+                          >
+                            {item.label}
+                          </span>
+                          {item.isCustom && (
+                            <span className="text-[10px] font-medium text-teal-800 bg-teal-100/70 px-1.5 py-0.5 rounded shrink-0">
+                              Kustom
+                            </span>
+                          )}
+                        </label>
+                        <button
+                          type="button"
+                          aria-label={`Hapus ${item.label}`}
+                          onClick={() => handleDeleteChecklistItem(item.id)}
+                          className="p-1 text-slate-400 hover:text-rose-600 rounded cursor-pointer shrink-0"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+
+                <form
+                  onSubmit={handleAddChecklistItem}
+                  className="flex flex-col sm:flex-row gap-2 pt-1"
+                >
+                  <input
+                    type="text"
+                    value={newChecklistLabel}
+                    maxLength={80}
+                    disabled={checklistItems.length >= 40}
+                    onChange={(e) => setNewChecklistLabel(e.target.value)}
+                    placeholder={
+                      checklistItems.length >= 40
+                        ? 'Batas maksimal 40 perlengkapan tercapai'
+                        : 'Tambah perlengkapan lain (misal: Kamera aksi, Obat mabuk perjalanan)...'
+                    }
+                    className="flex-1 min-w-0 px-3 py-2 text-xs sm:text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-teal-700 disabled:bg-slate-50"
+                  />
+                  <button
+                    type="submit"
+                    disabled={
+                      !newChecklistLabel.trim() ||
+                      checklistItems.length >= 40 ||
+                      checklistSaving
+                    }
+                    className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-40 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                    Tambah Barang
+                  </button>
+                </form>
+              </div>
+            )}
           </div>
 
           {/* Gemini AI: Local Travel Tips */}

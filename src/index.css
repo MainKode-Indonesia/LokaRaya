@@ -29,13 +29,12 @@
   }
   to {
     opacity: 1;
-    transform: translateY(0);
+    transform: none;
   }
 }
 
 .section-fade-in {
-  animation: sectionFadeIn 0.3s cubic-bezier(0.16, 1, 0.3, 1) forwards;
-  will-change: opacity, transform;
+  animation: sectionFadeIn 0.28s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -45,4 +44,60 @@
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
   }
+}
+
+/* Leaflet & MarkerCluster LokaRaya Integration */
+.leaflet-container {
+  font-family: var(--font-sans);
+  z-index: 1;
+}
+
+.lokaraya-leaflet-popup .leaflet-popup-content-wrapper {
+  border-radius: 0.75rem;
+  border: 1px solid #e2e8f0;
+  box-shadow: 0 10px 25px -5px rgba(15, 23, 42, 0.14), 0 4px 10px -4px rgba(15, 23, 42, 0.08);
+  padding: 0;
+  overflow: hidden;
+}
+
+.lokaraya-leaflet-popup .leaflet-popup-content {
+  margin: 0.75rem 0.875rem;
+  min-width: 210px;
+}
+
+.lokaraya-leaflet-popup .leaflet-popup-tip {
+  box-shadow: none;
+  border: 1px solid #e2e8f0;
+}
+
+.lokaraya-leaflet-tooltip {
+  background: rgba(15, 23, 42, 0.92);
+  color: #f8fafc;
+  border: none;
+  border-radius: 0.5rem;
+  padding: 0.25rem 0.5rem;
+  font-size: 11px;
+  font-weight: 600;
+  box-shadow: 0 4px 10px rgba(15, 23, 42, 0.2);
+}
+
+.lokaraya-leaflet-tooltip::before {
+  border-top-color: rgba(15, 23, 42, 0.92);
+}
+
+.lokaraya-cluster-icon {
+  background: transparent;
+  border: none;
+}
+
+.lokaraya-cluster-badge {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 9999px;
+  font-family: var(--font-mono);
+  font-weight: 700;
+  color: #ffffff;
+  border: 2px solid #ffffff;
+  box-shadow: 0 4px 12px rgba(15, 118, 110, 0.35);
 }

@@ -1,32 +1,40 @@
-import React, {useEffect, useMemo, useRef, useState} from 'react';
+import React, {lazy, Suspense, useCallback, useEffect, useMemo, useState} from 'react';
 import type {User} from 'firebase/auth';
-import {
-  AdvancedMarker,
-  InfoWindow,
-  Map as GoogleMap,
-  useMap,
-  useMapsLibrary,
-} from '@vis.gl/react-google-maps';
+import {jsPDF} from 'jspdf';
 import {
   ArrowDown,
   ArrowUp,
+  Bike,
   Bookmark,
   Calendar,
   Car,
+  Check,
   Clock,
+  Copy,
+  ExternalLink,
+  FileDown,
+  FileText,
   Footprints,
-  MapPin,
+  GripVertical,
   Navigation,
   Plus,
+  RefreshCw,
   Route as RouteIcon,
   TrainFront,
   Trash2,
+  Wallet,
 } from 'lucide-react';
 import {
-  DEFAULT_INDONESIA_CENTER,
-  getGoogleMapsApiKey,
-  GMP_ATTRIBUTION_ID,
+  getOpenStreetMapDirectionsUrl,
+  getOpenStreetMapViewUrl,
+  hasValidDestinationCoords,
 } from '../lib/maps';
+import {
+  calculateItineraryRoute,
+  formatDistanceKm,
+  formatDurationId,
+  type RouteResult,
+} from '../lib/routing';
 import {
   formatIdr,
   getCategoryLabel,
@@ -35,17 +43,9 @@ import {
   type ItineraryTravelMode,
 } from '../types/travel';
 
-interface RouteSummary {
-  distanceMeters: number;
-  durationMillis: number;
-  isGeodesicFallback: boolean;
-  legs: {
-    fromTitle: string;
-    toTitle: string;
-    distanceMeters: number;
-    durationMillis: number;
-  }[];
-}
+const LazyLokaRayaMap = lazy(() =>
+  import('./map/LokaRayaMap').then((m) => ({default: m.LokaRayaMap}))
+);
 
 interface ItineraryPlannerProps {
   user: User | null;
@@ -58,6 +58,7 @@ interface ItineraryPlannerProps {
     patch: {title?: string; notes?: string; destinationIds?: string[]}
   ) => Promise<void>;
   onDeleteDay: (dayId: string) => Promise<void>;
+  onReorderDays: (orderedDayIds: string[]) => Promise<void>;
   onOpenDestination: (dest: Destination) => void;
   onRequestSignIn: () => void;
 }
@@ -69,396 +70,10 @@ const TRAVEL_MODES: {
 }[] = [
   {value: 'DRIVING', label: 'Mobil', icon: Car},
   {value: 'TWO_WHEELER', label: 'Motor', icon: Navigation},
+  {value: 'CYCLING', label: 'Sepeda', icon: Bike},
   {value: 'WALKING', label: 'Jalan Kaki', icon: Footprints},
   {value: 'TRANSIT', label: 'Transportasi Umum', icon: TrainFront},
 ];
-
-function haversineMeters(
-  a: {lat: number; lng: number},
-  b: {lat: number; lng: number}
-): number {
-  const R = 6371000;
-  const toRad = (deg: number) => (deg * Math.PI) / 180;
-  const dLat = toRad(b.lat - a.lat);
-  const dLng = toRad(b.lng - a.lng);
-  const lat1 = toRad(a.lat);
-  const lat2 = toRad(b.lat);
-  const sinDLat = Math.sin(dLat / 2);
-  const sinDLng = Math.sin(dLng / 2);
-  const h =
-    sinDLat * sinDLat + Math.cos(lat1) * Math.cos(lat2) * sinDLng * sinDLng;
-  return 2 * R * Math.asin(Math.sqrt(h));
-}
-
-function formatDurationId(ms: number): string {
-  if (!ms || ms <= 0) return '—';
-  const totalMinutes = Math.round(ms / 60000);
-  if (totalMinutes < 60) return `${totalMinutes} mnt`;
-  const hours = Math.floor(totalMinutes / 60);
-  const mins = totalMinutes % 60;
-  return mins > 0 ? `${hours} jam ${mins} mnt` : `${hours} jam`;
-}
-
-function formatDistanceKm(meters: number): string {
-  if (!meters || meters <= 0) return '0 km';
-  if (meters < 1000) return `${Math.round(meters)} m`;
-  return `${(meters / 1000).toFixed(1)} km`;
-}
-
-interface RouteOverlayProps {
-  stops: Destination[];
-  travelMode: ItineraryTravelMode;
-  onSummaryChange: (summary: RouteSummary | null) => void;
-  onLoadingChange: (loading: boolean) => void;
-  onErrorChange: (error: string | null) => void;
-}
-
-const RouteOverlay: React.FC<RouteOverlayProps> = ({
-  stops,
-  travelMode,
-  onSummaryChange,
-  onLoadingChange,
-  onErrorChange,
-}) => {
-  const map = useMap();
-  const routesLib = useMapsLibrary('routes');
-  const polylinesRef = useRef<google.maps.Polyline[]>([]);
-
-  useEffect(() => {
-    if (!map) return;
-
-    // Clear existing polylines immediately
-    polylinesRef.current.forEach((p) => p.setMap(null));
-    polylinesRef.current = [];
-    onErrorChange(null);
-
-    if (stops.length === 0) {
-      onSummaryChange(null);
-      onLoadingChange(false);
-      return;
-    }
-
-    if (stops.length === 1) {
-      map.panTo({lat: stops[0].lat, lng: stops[0].lng});
-      map.setZoom(12);
-      onSummaryChange(null);
-      onLoadingChange(false);
-      return;
-    }
-
-    if (!routesLib) return;
-
-    let cancelled = false;
-    onLoadingChange(true);
-
-    const fitAllStopsBounds = () => {
-      const bounds = new google.maps.LatLngBounds();
-      stops.forEach((s) => bounds.extend({lat: s.lat, lng: s.lng}));
-      map.fitBounds(bounds, {top: 48, right: 48, bottom: 48, left: 48});
-    };
-
-    const drawGeodesicFallback = (reasonMessage: string) => {
-      if (cancelled) return;
-      const lineSymbol: google.maps.Symbol = {
-        path: 'M 0,-1 0,1',
-        strokeOpacity: 1,
-        scale: 3,
-      };
-      const polyline = new google.maps.Polyline({
-        path: stops.map((s) => ({lat: s.lat, lng: s.lng})),
-        geodesic: true,
-        strokeColor: '#0f766e',
-        strokeOpacity: 0,
-        icons: [
-          {
-            icon: lineSymbol,
-            offset: '0',
-            repeat: '16px',
-          },
-        ],
-        map,
-      });
-      polylinesRef.current = [polyline];
-      fitAllStopsBounds();
-
-      const legs = stops.slice(0, -1).map((stop, idx) => {
-        const next = stops[idx + 1];
-        return {
-          fromTitle: stop.title,
-          toTitle: next.title,
-          distanceMeters: haversineMeters(stop, next),
-          durationMillis: 0,
-        };
-      });
-      const totalDistance = legs.reduce((sum, l) => sum + l.distanceMeters, 0);
-
-      onSummaryChange({
-        distanceMeters: totalDistance,
-        durationMillis: 0,
-        isGeodesicFallback: true,
-        legs,
-      });
-      onErrorChange(reasonMessage);
-      onLoadingChange(false);
-    };
-
-    const compute = async () => {
-      try {
-        if (travelMode === 'TRANSIT') {
-          // TRANSIT does not support intermediate waypoints in Routes API: compute leg by leg
-          const allPolylines: google.maps.Polyline[] = [];
-          const legs: RouteSummary['legs'] = [];
-          let totalDist = 0;
-          let totalDur = 0;
-          const combinedBounds = new google.maps.LatLngBounds();
-
-          for (let i = 0; i < stops.length - 1; i++) {
-            const from = stops[i];
-            const to = stops[i + 1];
-            const res = await routesLib.Route.computeRoutes({
-              origin: {lat: from.lat, lng: from.lng},
-              destination: {lat: to.lat, lng: to.lng},
-              travelMode: travelMode as google.maps.TravelModeString,
-              fields: ['path', 'distanceMeters', 'durationMillis', 'viewport'],
-              internalUsageAttributionIds: [GMP_ATTRIBUTION_ID],
-            });
-            if (cancelled) return;
-            const route = res.routes?.[0];
-            if (!route) {
-              throw new Error('NO_TRANSIT_ROUTE');
-            }
-            const segLines = route.createPolylines();
-            segLines.forEach((pl) => {
-              pl.setOptions({
-                strokeColor: '#0f766e',
-                strokeWeight: 5,
-                strokeOpacity: 0.9,
-              });
-              pl.setMap(map);
-              allPolylines.push(pl);
-            });
-            if (route.viewport) {
-              combinedBounds.union(route.viewport);
-            } else {
-              combinedBounds.extend({lat: from.lat, lng: from.lng});
-              combinedBounds.extend({lat: to.lat, lng: to.lng});
-            }
-            const dM = route.distanceMeters ?? 0;
-            const dMs = route.durationMillis ?? 0;
-            totalDist += dM;
-            totalDur += dMs;
-            legs.push({
-              fromTitle: from.title,
-              toTitle: to.title,
-              distanceMeters: dM,
-              durationMillis: dMs,
-            });
-          }
-
-          if (cancelled) {
-            allPolylines.forEach((p) => p.setMap(null));
-            return;
-          }
-          polylinesRef.current = allPolylines;
-          map.fitBounds(combinedBounds, {top: 48, right: 48, bottom: 48, left: 48});
-          onSummaryChange({
-            distanceMeters: totalDist,
-            durationMillis: totalDur,
-            isGeodesicFallback: false,
-            legs,
-          });
-          onLoadingChange(false);
-          return;
-        }
-
-        const origin = stops[0];
-        const destination = stops[stops.length - 1];
-        const intermediates = stops.slice(1, -1).map((stop) => ({
-          location: {lat: stop.lat, lng: stop.lng},
-          vehicleStopover: true,
-        }));
-
-        const response = await routesLib.Route.computeRoutes({
-          origin: {lat: origin.lat, lng: origin.lng},
-          destination: {lat: destination.lat, lng: destination.lng},
-          intermediates: intermediates.length > 0 ? intermediates : undefined,
-          travelMode: travelMode as google.maps.TravelModeString,
-          fields: ['path', 'distanceMeters', 'durationMillis', 'viewport', 'legs'],
-          internalUsageAttributionIds: [GMP_ATTRIBUTION_ID],
-        });
-
-        if (cancelled) return;
-
-        const primaryRoute = response.routes?.[0];
-        if (!primaryRoute) {
-          drawGeodesicFallback(
-            'Rute darat langsung tidak ditemukan (kemungkinan melintasi laut/antar-pulau). Menampilkan garis jarak lurus.'
-          );
-          return;
-        }
-
-        const createdLines = primaryRoute.createPolylines();
-        createdLines.forEach((polyline) => {
-          polyline.setOptions({
-            strokeColor: '#0f766e',
-            strokeWeight: 5,
-            strokeOpacity: 0.9,
-          });
-          polyline.setMap(map);
-        });
-        polylinesRef.current = createdLines;
-
-        if (primaryRoute.viewport) {
-          map.fitBounds(primaryRoute.viewport, {
-            top: 48,
-            right: 48,
-            bottom: 48,
-            left: 48,
-          });
-        } else {
-          fitAllStopsBounds();
-        }
-
-        const rawLegs = primaryRoute.legs ?? [];
-        const legs: RouteSummary['legs'] = stops.slice(0, -1).map((s, idx) => {
-          const next = stops[idx + 1];
-          const apiLeg = rawLegs[idx];
-          return {
-            fromTitle: s.title,
-            toTitle: next.title,
-            distanceMeters: apiLeg?.distanceMeters ?? 0,
-            durationMillis: apiLeg?.durationMillis ?? 0,
-          };
-        });
-
-        onSummaryChange({
-          distanceMeters: primaryRoute.distanceMeters ?? 0,
-          durationMillis: primaryRoute.durationMillis ?? 0,
-          isGeodesicFallback: false,
-          legs,
-        });
-        onLoadingChange(false);
-      } catch (err: unknown) {
-        if (cancelled) return;
-        const msg = err instanceof Error ? err.message : String(err);
-        if (
-          msg.includes('RESOURCE_EXHAUSTED') ||
-          msg.includes('OVER_QUERY_LIMIT')
-        ) {
-          window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
-        }
-        drawGeodesicFallback(
-          travelMode === 'TRANSIT'
-            ? 'Rute transportasi umum tidak tersedia untuk seluruh segmen ini. Menampilkan estimasi garis lurus.'
-            : 'Rute darat langsung tidak tersedia (misal rute antar-pulau). Menampilkan estimasi jarak garis lurus.'
-        );
-      }
-    };
-
-    void compute();
-
-    return () => {
-      cancelled = true;
-      polylinesRef.current.forEach((p) => p.setMap(null));
-      polylinesRef.current = [];
-    };
-  }, [map, routesLib, stops, travelMode]);
-
-  return null;
-};
-
-interface ItineraryMapInnerProps {
-  stops: Destination[];
-  travelMode: ItineraryTravelMode;
-  onSelectDestination: (dest: Destination) => void;
-  onSummaryChange: (summary: RouteSummary | null) => void;
-  onLoadingChange: (loading: boolean) => void;
-  onErrorChange: (error: string | null) => void;
-}
-
-const ItineraryMapInner: React.FC<ItineraryMapInnerProps> = ({
-  stops,
-  travelMode,
-  onSelectDestination,
-  onSummaryChange,
-  onLoadingChange,
-  onErrorChange,
-}) => {
-  const [activeStopId, setActiveStopId] = useState<string | null>(null);
-
-  const activeStop = useMemo(
-    () => stops.find((s) => s.id === activeStopId) ?? null,
-    [stops, activeStopId]
-  );
-
-  const center =
-    stops.length > 0
-      ? {lat: stops[0].lat, lng: stops[0].lng}
-      : DEFAULT_INDONESIA_CENTER;
-
-  return (
-    <div className="h-[460px] lg:h-[540px] w-full rounded-xl overflow-hidden border border-slate-200 bg-slate-100">
-      <GoogleMap
-        mapId="lokaraya-itinerary-map"
-        defaultCenter={center}
-        defaultZoom={stops.length > 0 ? 10 : 5}
-        gestureHandling="greedy"
-        streetViewControl={false}
-        mapTypeControl={false}
-        fullscreenControl={true}
-        internalUsageAttributionIds={[GMP_ATTRIBUTION_ID]}
-        className="w-full h-full"
-      >
-        <RouteOverlay
-          stops={stops}
-          travelMode={travelMode}
-          onSummaryChange={onSummaryChange}
-          onLoadingChange={onLoadingChange}
-          onErrorChange={onErrorChange}
-        />
-
-        {stops.map((stop, idx) => (
-          <AdvancedMarker
-            key={`${stop.id}-${idx}`}
-            position={{lat: stop.lat, lng: stop.lng}}
-            title={`${idx + 1}. ${stop.title}`}
-            onClick={() => setActiveStopId(stop.id)}
-          >
-            <div className="flex items-center justify-center w-8 h-8 rounded-full bg-teal-700 text-white font-mono text-xs font-bold border-2 border-white shadow-md">
-              {idx + 1}
-            </div>
-          </AdvancedMarker>
-        ))}
-
-        {activeStop && (
-          <InfoWindow
-            position={{lat: activeStop.lat, lng: activeStop.lng}}
-            onCloseClick={() => setActiveStopId(null)}
-          >
-            <div className="p-1 max-w-[220px] space-y-1.5 text-slate-900">
-              <div className="text-[11px] font-medium text-teal-800">
-                {getCategoryLabel(activeStop.category)} · {activeStop.city}
-              </div>
-              <h4 className="text-sm font-bold leading-snug">
-                {activeStop.title}
-              </h4>
-              <p className="text-xs font-mono font-semibold text-slate-800 tabular-nums">
-                {formatIdr(activeStop.estimatedCostIdr)} / hari
-              </p>
-              <button
-                type="button"
-                onClick={() => onSelectDestination(activeStop)}
-                className="w-full mt-1 px-2.5 py-1.5 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-md cursor-pointer"
-              >
-                Buka Detail
-              </button>
-            </div>
-          </InfoWindow>
-        )}
-      </GoogleMap>
-    </div>
-  );
-};
 
 export const ItineraryPlanner: React.FC<ItineraryPlannerProps> = ({
   user,
@@ -468,20 +83,24 @@ export const ItineraryPlanner: React.FC<ItineraryPlannerProps> = ({
   onCreateDay,
   onUpdateDay,
   onDeleteDay,
+  onReorderDays,
   onOpenDestination,
   onRequestSignIn,
 }) => {
-  const mapsApiKey = useMemo(() => getGoogleMapsApiKey(), []);
-
   const [activeDayId, setActiveDayId] = useState<string>(
     () => itineraryDays[0]?.id ?? ''
   );
   const [travelMode, setTravelMode] = useState<ItineraryTravelMode>('DRIVING');
-  const [routeSummary, setRouteSummary] = useState<RouteSummary | null>(null);
+  const [routeResult, setRouteResult] = useState<RouteResult | null>(null);
   const [routeLoading, setRouteLoading] = useState(false);
   const [routeNotice, setRouteNotice] = useState<string | null>(null);
   const [pickerDestId, setPickerDestId] = useState<string>('');
   const [savingDay, setSavingDay] = useState(false);
+  const [copiedSummary, setCopiedSummary] = useState(false);
+  const [exportFeedback, setExportFeedback] = useState<string | null>(null);
+  const [draggedDayId, setDraggedDayId] = useState<string | null>(null);
+  const [dragOverDayId, setDragOverDayId] = useState<string | null>(null);
+  const [reorderingDays, setReorderingDays] = useState(false);
 
   // Keep activeDayId synced with itineraryDays
   useEffect(() => {
@@ -522,6 +141,60 @@ export const ItineraryPlanner: React.FC<ItineraryPlannerProps> = ({
       .filter((d): d is Destination => Boolean(d));
   }, [activeDay, destMap]);
 
+  const validRouteStops = useMemo(
+    () => activeStops.filter(hasValidDestinationCoords),
+    [activeStops]
+  );
+
+  const stopsSignature = useMemo(
+    () => validRouteStops.map((s) => `${s.id}:${s.lat.toFixed(5)},${s.lng.toFixed(5)}`).join('|'),
+    [validRouteStops]
+  );
+
+  const runRouteCalculation = useCallback(
+    async (forceRefresh = false, signal?: AbortSignal) => {
+      if (validRouteStops.length < 2) {
+        setRouteResult(null);
+        setRouteLoading(false);
+        setRouteNotice(
+          activeStops.length >= 2
+            ? 'Sebagian destinasi pada hari ini belum memiliki koordinat peta yang valid.'
+            : null
+        );
+        return;
+      }
+
+      setRouteLoading(true);
+      setRouteNotice(null);
+      try {
+        const outcome = await calculateItineraryRoute(validRouteStops, travelMode, {
+          signal,
+          forceRefresh,
+        });
+        if (signal?.aborted) return;
+        setRouteResult(outcome.route);
+        setRouteNotice(outcome.ok ? null : (outcome.message ?? null));
+      } catch (err: unknown) {
+        if (err instanceof DOMException && err.name === 'AbortError') return;
+        setRouteResult(null);
+        setRouteNotice(
+          'Perhitungan rute sementara tidak tersedia. Marker lokasi dan urutan itinerary tetap berfungsi.'
+        );
+      } finally {
+        if (!signal?.aborted) {
+          setRouteLoading(false);
+        }
+      }
+    },
+    [validRouteStops, activeStops.length, travelMode]
+  );
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void runRouteCalculation(false, controller.signal);
+    return () => controller.abort();
+  }, [stopsSignature, travelMode, runRouteCalculation]);
+
   const savedDestinations = useMemo(() => {
     return savedIds
       .map((id) => destMap.get(id))
@@ -545,6 +218,27 @@ export const ItineraryPlanner: React.FC<ItineraryPlannerProps> = ({
       return sum + dayCost;
     }, 0);
   }, [itineraryDays, destMap]);
+
+  const dayBudgets = useMemo(() => {
+    return itineraryDays.map((day) => {
+      const stops = day.destinationIds
+        .map((id) => destMap.get(id))
+        .filter((d): d is Destination => Boolean(d));
+      const cost = stops.reduce((sum, d) => sum + (d.estimatedCostIdr || 0), 0);
+      return {
+        id: day.id,
+        dayNumber: day.dayNumber,
+        title: day.title,
+        stopCount: stops.length,
+        cost,
+      };
+    });
+  }, [itineraryDays, destMap]);
+
+  const totalScheduledStops = useMemo(
+    () => dayBudgets.reduce((sum, d) => sum + d.stopCount, 0),
+    [dayBudgets]
+  );
 
   const totalTripLengthDays = useMemo(() => {
     const allDestIds = new Set<string>();
@@ -624,40 +318,328 @@ export const ItineraryPlanner: React.FC<ItineraryPlannerProps> = ({
     });
   };
 
+  const handleDropOnDay = async (targetDayId: string) => {
+    const sourceId = draggedDayId;
+    setDraggedDayId(null);
+    setDragOverDayId(null);
+    if (!sourceId || sourceId === targetDayId || reorderingDays) return;
+
+    const currentOrder = itineraryDays.map((d) => d.id);
+    const fromIndex = currentOrder.indexOf(sourceId);
+    const toIndex = currentOrder.indexOf(targetDayId);
+    if (fromIndex === -1 || toIndex === -1) return;
+
+    const nextOrder = [...currentOrder];
+    const [moved] = nextOrder.splice(fromIndex, 1);
+    nextOrder.splice(toIndex, 0, moved);
+
+    setReorderingDays(true);
+    try {
+      await onReorderDays(nextOrder);
+    } finally {
+      setReorderingDays(false);
+    }
+  };
+
+  const buildItineraryTextSummary = (asciiSafe = false) => {
+    const sep = asciiSafe ? '-' : '—';
+    const bullet = asciiSafe ? '-' : '•';
+    const dot = asciiSafe ? '|' : '·';
+    const todayLabel = new Date().toLocaleDateString('id-ID', {
+      day: 'numeric',
+      month: 'long',
+      year: 'numeric',
+    });
+
+    const lines: string[] = [
+      'RENCANA PERJALANAN LOKARAYA',
+      `Dibuat: ${todayLabel}`,
+      `Total Jadwal: ${itineraryDays.length} Hari ${dot} Estimasi Durasi Trip: ${totalTripLengthDays} Hari ${dot} Estimasi Biaya: ${formatIdr(totalTripBudget)}`,
+      '',
+    ];
+
+    itineraryDays.forEach((day) => {
+      const stops = day.destinationIds
+        .map((id) => destMap.get(id))
+        .filter((d): d is Destination => Boolean(d));
+      const dayCost = stops.reduce((s, d) => s + (d.estimatedCostIdr || 0), 0);
+      const dayDays = stops.reduce((s, d) => s + (d.estimatedDurationDays || 1), 0);
+
+      lines.push(`Hari ${day.dayNumber}: ${day.title}`);
+      if (day.notes.trim()) {
+        lines.push(`Catatan: ${day.notes.trim()}`);
+      }
+
+      if (stops.length === 0) {
+        lines.push(`  ${bullet} (Belum ada destinasi terjadwal)`);
+      } else {
+        stops.forEach((stop, idx) => {
+          lines.push(
+            `  ${idx + 1}. ${stop.title} (${stop.city}, ${stop.region}) ${sep} ${getCategoryLabel(stop.category)} ${dot} ${stop.estimatedDurationDays || 1} hari ${dot} ${formatIdr(stop.estimatedCostIdr)}`
+          );
+          lines.push(
+            `     Alamat: ${stop.address} | Koordinat: ${stop.lat.toFixed(5)}, ${stop.lng.toFixed(5)}`
+          );
+        });
+        lines.push(
+          `  Subtotal Hari ${day.dayNumber}: ${stops.length} lokasi ${dot} ${dayDays} hari eksplorasi ${dot} ${formatIdr(dayCost)}`
+        );
+      }
+      lines.push('');
+    });
+
+    lines.push('Dibuat dengan LokaRaya');
+    return lines.join('\n');
+  };
+
+  const handleCopyTextSummary = async () => {
+    const text = buildItineraryTextSummary(false);
+    let copied = false;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        copied = true;
+      }
+    } catch {
+      // Fallback below
+    }
+    if (!copied && typeof document !== 'undefined') {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        copied = document.execCommand('copy');
+        document.body.removeChild(ta);
+      } catch {
+        copied = false;
+      }
+    }
+    if (copied) {
+      setCopiedSummary(true);
+      setExportFeedback('Ringkasan itinerary disalin ke clipboard.');
+      window.setTimeout(() => {
+        setCopiedSummary(false);
+        setExportFeedback(null);
+      }, 2800);
+    }
+  };
+
+  const handleDownloadTextSummary = () => {
+    const text = buildItineraryTextSummary(false);
+    const blob = new Blob([text], {type: 'text/plain;charset=utf-8;'});
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `itinerary-lokaraya-${new Date().toISOString().slice(0, 10)}.txt`;
+    link.click();
+    URL.revokeObjectURL(url);
+    setExportFeedback('Ringkasan teks (.txt) berhasil diunduh.');
+    window.setTimeout(() => setExportFeedback(null), 2800);
+  };
+
+  const handleExportPdf = () => {
+    const doc = new jsPDF({unit: 'mm', format: 'a4'});
+    const pageWidth = doc.internal.pageSize.getWidth();
+    const pageHeight = doc.internal.pageSize.getHeight();
+    const marginX = 16;
+    const contentWidth = pageWidth - marginX * 2;
+    let y = 18;
+
+    const ensureSpace = (neededMm: number) => {
+      if (y + neededMm > pageHeight - 16) {
+        doc.addPage();
+        y = 18;
+      }
+    };
+
+    // Header band
+    doc.setFillColor(15, 118, 110); // teal-700
+    doc.rect(0, 0, pageWidth, 30, 'F');
+    doc.setTextColor(255, 255, 255);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(16);
+    doc.text('Rencana Perjalanan LokaRaya', marginX, 13);
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(9.5);
+    const dateStr = new Date().toLocaleDateString('id-ID', {
+      day: 'numeric',
+      month: 'long',
+      year: 'numeric',
+    });
+    doc.text(
+      `Diekspor: ${dateStr}  |  ${itineraryDays.length} Hari Jadwal  |  Durasi Trip: ${totalTripLengthDays} Hari  |  Total Estimasi: ${formatIdr(totalTripBudget)}`,
+      marginX,
+      22
+    );
+
+    y = 40;
+    doc.setTextColor(15, 23, 42);
+
+    itineraryDays.forEach((day) => {
+      const stops = day.destinationIds
+        .map((id) => destMap.get(id))
+        .filter((d): d is Destination => Boolean(d));
+      const dayCost = stops.reduce((s, d) => s + (d.estimatedCostIdr || 0), 0);
+
+      ensureSpace(18);
+      doc.setFillColor(241, 245, 249); // slate-100
+      doc.roundedRect(marginX, y - 5, contentWidth, 9, 1.5, 1.5, 'F');
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(11);
+      doc.setTextColor(15, 118, 110);
+      doc.text(`Hari ${day.dayNumber}: ${day.title}`, marginX + 3, y + 1);
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(9);
+      doc.setTextColor(71, 85, 105);
+      doc.text(
+        `${stops.length} lokasi | ${formatIdr(dayCost)}`,
+        pageWidth - marginX - 3,
+        y + 1,
+        {align: 'right'}
+      );
+      y += 8;
+
+      if (day.notes.trim()) {
+        doc.setFont('helvetica', 'italic');
+        doc.setFontSize(9);
+        doc.setTextColor(71, 85, 105);
+        const noteLines = doc.splitTextToSize(`Catatan: ${day.notes.trim()}`, contentWidth - 4);
+        ensureSpace(noteLines.length * 4.5 + 2);
+        doc.text(noteLines, marginX + 2, y);
+        y += noteLines.length * 4.5 + 2;
+      }
+
+      if (stops.length === 0) {
+        ensureSpace(6);
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(9.5);
+        doc.setTextColor(100, 116, 139);
+        doc.text('(Belum ada destinasi terjadwal untuk hari ini)', marginX + 2, y);
+        y += 8;
+      } else {
+        stops.forEach((stop, idx) => {
+          const titleLine = `${idx + 1}. ${stop.title} (${stop.city}, ${stop.region})`;
+          const metaLine = `${getCategoryLabel(stop.category)} | Durasi: ${stop.estimatedDurationDays || 1} hari | Estimasi: ${formatIdr(stop.estimatedCostIdr)}`;
+          const addrLine = `Alamat: ${stop.address} | Koordinat: ${stop.lat.toFixed(5)}, ${stop.lng.toFixed(5)}`;
+
+          const titleWrapped = doc.splitTextToSize(titleLine, contentWidth - 6);
+          const addrWrapped = doc.splitTextToSize(addrLine, contentWidth - 10);
+          ensureSpace((titleWrapped.length + addrWrapped.length + 1) * 4.5 + 4);
+
+          doc.setFont('helvetica', 'bold');
+          doc.setFontSize(10);
+          doc.setTextColor(15, 23, 42);
+          doc.text(titleWrapped, marginX + 2, y);
+          y += titleWrapped.length * 4.5;
+
+          doc.setFont('helvetica', 'normal');
+          doc.setFontSize(8.8);
+          doc.setTextColor(15, 118, 110);
+          doc.text(metaLine, marginX + 6, y);
+          y += 4.3;
+
+          doc.setFontSize(8.5);
+          doc.setTextColor(100, 116, 139);
+          doc.text(addrWrapped, marginX + 6, y);
+          y += addrWrapped.length * 4.2 + 2.5;
+        });
+        y += 3;
+      }
+    });
+
+    doc.save(`itinerary-lokaraya-${new Date().toISOString().slice(0, 10)}.pdf`);
+    setExportFeedback('File PDF itinerary berhasil diunduh.');
+    window.setTimeout(() => setExportFeedback(null), 2800);
+  };
+
   return (
     <section className="space-y-6">
       {/* Header */}
-      <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 border-b border-slate-200 pb-4">
+      <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4 border-b border-slate-200 pb-4">
         <div className="space-y-1">
           <h2 className="text-2xl sm:text-3xl font-bold text-slate-900">
             Itinerary Saya — Rencana Perjalanan Harian
           </h2>
           <p className="text-sm text-slate-600">
-            Susun destinasi tersimpan dan kurasi ke dalam jadwal harian, atur urutan kunjungan, dan visualisasikan rutenya langsung di Google Maps.
+            Susun destinasi tersimpan dan kurasi ke dalam jadwal harian, atur urutan kunjungan, dan visualisasikan rutenya di peta interaktif OpenStreetMap.
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3 text-xs tabular-nums shrink-0">
-          <div className="bg-white border border-slate-200 rounded-xl px-3.5 py-2">
-            <span className="text-slate-500 block text-[11px]">Total Hari Itinerary</span>
-            <span className="font-mono text-sm sm:text-base font-semibold text-slate-900">
-              {itineraryDays.length} Hari
-            </span>
+        <div className="flex flex-col sm:items-end gap-2.5 shrink-0">
+          <div className="flex flex-wrap items-center gap-3 text-xs tabular-nums">
+            <div className="bg-white border border-slate-200 rounded-xl px-3.5 py-2">
+              <span className="text-slate-500 block text-[11px]">Total Hari Itinerary</span>
+              <span className="font-mono text-sm sm:text-base font-semibold text-slate-900">
+                {itineraryDays.length} Hari
+              </span>
+            </div>
+            <div className="bg-white border border-slate-200 rounded-xl px-3.5 py-2">
+              <span className="text-slate-500 block text-[11px]">Estimasi Durasi Trip</span>
+              <span className="font-mono text-sm sm:text-base font-semibold text-teal-800">
+                {totalTripLengthDays} Hari
+              </span>
+            </div>
+            <div className="bg-white border border-slate-200 rounded-xl px-3.5 py-2">
+              <span className="text-slate-500 block text-[11px]">Estimasi Total Biaya</span>
+              <span className="font-mono text-sm sm:text-base font-semibold text-slate-900">
+                {formatIdr(totalTripBudget)}
+              </span>
+            </div>
           </div>
-          <div className="bg-white border border-slate-200 rounded-xl px-3.5 py-2">
-            <span className="text-slate-500 block text-[11px]">Estimasi Durasi Trip</span>
-            <span className="font-mono text-sm sm:text-base font-semibold text-teal-800">
-              {totalTripLengthDays} Hari
-            </span>
-          </div>
-          <div className="bg-white border border-slate-200 rounded-xl px-3.5 py-2">
-            <span className="text-slate-500 block text-[11px]">Estimasi Total Biaya</span>
-            <span className="font-mono text-sm sm:text-base font-semibold text-slate-900">
-              {formatIdr(totalTripBudget)}
-            </span>
+
+          {/* Export Actions */}
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void handleCopyTextSummary()}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-200 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+            >
+              {copiedSummary ? (
+                <>
+                  <Check className="w-3.5 h-3.5 text-emerald-700" aria-hidden="true" />
+                  <span className="text-emerald-800">Ringkasan Tersalin</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Salin Ringkasan</span>
+                </>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={handleDownloadTextSummary}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-200 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <FileText className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Unduh .TXT</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleExportPdf}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <FileDown className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Ekspor PDF</span>
+            </button>
           </div>
         </div>
       </div>
+
+      {exportFeedback && (
+        <div
+          role="status"
+          className="bg-emerald-50 border border-emerald-200 text-emerald-900 rounded-xl px-4 py-2.5 text-xs font-medium flex items-center gap-2"
+        >
+          <Check className="w-4 h-4 text-emerald-700 shrink-0" aria-hidden="true" />
+          <span>{exportFeedback}</span>
+        </div>
+      )}
 
       {/* Sign-in sync reminder for guest users */}
       {!user && (
@@ -676,46 +658,103 @@ export const ItineraryPlanner: React.FC<ItineraryPlannerProps> = ({
         </div>
       )}
 
-      {/* Day Tabs Bar */}
-      <div className="flex flex-wrap items-center gap-2">
-        {itineraryDays.map((day) => {
-          const isCurrent = activeDay?.id === day.id;
-          return (
-            <button
-              key={day.id}
-              type="button"
-              onClick={() => setActiveDayId(day.id)}
-              className={`inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-xl border transition-colors whitespace-nowrap cursor-pointer ${
-                isCurrent
-                  ? 'bg-teal-700 border-teal-700 text-white'
-                  : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
-              }`}
-            >
-              <Calendar className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Hari {day.dayNumber}</span>
-              <span
-                className={`font-mono text-[11px] tabular-nums ${
-                  isCurrent ? 'text-teal-100' : 'text-slate-400'
+      {/* Day Tabs Bar (Drag & Drop to Reorder) */}
+      <div className="space-y-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {itineraryDays.map((day) => {
+            const isCurrent = activeDay?.id === day.id;
+            const isDragged = draggedDayId === day.id;
+            const isDropTarget = dragOverDayId === day.id && draggedDayId !== day.id;
+            const canDrag = itineraryDays.length > 1 && !reorderingDays;
+
+            return (
+              <button
+                key={day.id}
+                type="button"
+                draggable={canDrag}
+                onDragStart={(e) => {
+                  if (!canDrag) return;
+                  e.dataTransfer.effectAllowed = 'move';
+                  e.dataTransfer.setData('text/plain', day.id);
+                  setDraggedDayId(day.id);
+                }}
+                onDragOver={(e) => {
+                  if (!draggedDayId || draggedDayId === day.id) return;
+                  e.preventDefault();
+                  e.dataTransfer.dropEffect = 'move';
+                  if (dragOverDayId !== day.id) {
+                    setDragOverDayId(day.id);
+                  }
+                }}
+                onDragLeave={() => {
+                  if (dragOverDayId === day.id) {
+                    setDragOverDayId(null);
+                  }
+                }}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  void handleDropOnDay(day.id);
+                }}
+                onDragEnd={() => {
+                  setDraggedDayId(null);
+                  setDragOverDayId(null);
+                }}
+                onClick={() => setActiveDayId(day.id)}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-xl border transition-all whitespace-nowrap cursor-pointer ${
+                  isCurrent
+                    ? 'bg-teal-700 border-teal-700 text-white'
+                    : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                } ${isDragged ? 'opacity-50 scale-[0.98]' : ''} ${
+                  isDropTarget
+                    ? 'ring-2 ring-teal-600 ring-offset-1 border-teal-600'
+                    : ''
                 }`}
               >
-                ({day.destinationIds.length})
-              </span>
-            </button>
-          );
-        })}
+                {itineraryDays.length > 1 && (
+                  <GripVertical
+                    className={`w-3.5 h-3.5 shrink-0 cursor-grab active:cursor-grabbing ${
+                      isCurrent ? 'text-teal-200' : 'text-slate-400'
+                    }`}
+                    aria-hidden="true"
+                  />
+                )}
+                <Calendar className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span>Hari {day.dayNumber}</span>
+                <span
+                  className={`font-mono text-[11px] tabular-nums ${
+                    isCurrent ? 'text-teal-100' : 'text-slate-400'
+                  }`}
+                >
+                  ({day.destinationIds.length})
+                </span>
+              </button>
+            );
+          })}
 
-        {itineraryDays.length < 30 && (
-          <button
-            type="button"
-            onClick={async () => {
-              const newId = await onCreateDay();
-              setActiveDayId(newId);
-            }}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-teal-800 bg-teal-50 hover:bg-teal-100 border border-teal-200 rounded-xl transition-colors whitespace-nowrap cursor-pointer"
-          >
-            <Plus className="w-3.5 h-3.5" aria-hidden="true" />
-            Tambah Hari
-          </button>
+          {itineraryDays.length < 30 && (
+            <button
+              type="button"
+              onClick={async () => {
+                const newId = await onCreateDay();
+                setActiveDayId(newId);
+              }}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-teal-800 bg-teal-50 hover:bg-teal-100 border border-teal-200 rounded-xl transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+              Tambah Hari
+            </button>
+          )}
+        </div>
+
+        {itineraryDays.length > 1 && (
+          <p className="text-[11px] text-slate-500 flex items-center gap-1.5">
+            <GripVertical className="w-3 h-3 text-slate-400" aria-hidden="true" />
+            <span>
+              {reorderingDays
+                ? 'Menyimpan urutan hari ke cloud...'
+                : 'Seret dan lepas tab hari di atas untuk mengatur ulang urutan hari perjalanan.'}
+            </span>
+          </p>
         )}
       </div>
 
@@ -789,7 +828,7 @@ export const ItineraryPlanner: React.FC<ItineraryPlannerProps> = ({
                             value={d.id}
                             disabled={activeDay.destinationIds.includes(d.id)}
                           >
-                            {d.title} ({d.city})
+                            {d.title} ({d.city} · {d.estimatedDurationDays || 1} hr)
                           </option>
                         ))}
                       </optgroup>
@@ -801,7 +840,7 @@ export const ItineraryPlanner: React.FC<ItineraryPlannerProps> = ({
                           value={d.id}
                           disabled={activeDay.destinationIds.includes(d.id)}
                         >
-                          {d.title} — {d.city}
+                          {d.title} — {d.city} ({d.estimatedDurationDays || 1} hr)
                         </option>
                       ))}
                     </optgroup>
@@ -936,6 +975,17 @@ export const ItineraryPlanner: React.FC<ItineraryPlannerProps> = ({
                             >
                               <ArrowDown className="w-3.5 h-3.5" aria-hidden="true" />
                             </button>
+                            {hasValidDestinationCoords(stop) && (
+                              <a
+                                href={getOpenStreetMapViewUrl(stop.lat, stop.lng)}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                title="Buka lokasi di OpenStreetMap"
+                                className="p-1 text-slate-400 hover:text-teal-700"
+                              >
+                                <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                              </a>
+                            )}
                             <button
                               type="button"
                               aria-label="Hapus dari hari ini"
@@ -979,6 +1029,86 @@ export const ItineraryPlanner: React.FC<ItineraryPlannerProps> = ({
               </div>
             </div>
           ) : null}
+
+          {/* Budget Overview Card */}
+          <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div className="space-y-0.5">
+                <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                  <Wallet className="w-4 h-4 text-teal-700" aria-hidden="true" />
+                  Budget Overview
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Akumulasi estimasi biaya dari seluruh destinasi pada jadwal Anda.
+                </p>
+              </div>
+              <span className="text-[11px] font-mono font-medium text-slate-500 tabular-nums shrink-0">
+                {totalScheduledStops} lokasi
+              </span>
+            </div>
+
+            <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 flex flex-col sm:flex-row sm:items-baseline justify-between gap-2 tabular-nums">
+              <div>
+                <span className="text-[11px] font-medium text-slate-500 block">
+                  Total Estimasi Biaya
+                </span>
+                <span className="font-mono text-xl font-bold text-slate-900">
+                  {formatIdr(totalTripBudget)}
+                </span>
+              </div>
+              <div className="text-xs text-slate-600">
+                Rata-rata:{' '}
+                <strong className="font-mono font-semibold text-teal-800">
+                  {formatIdr(Math.round(totalTripBudget / Math.max(1, itineraryDays.length)))}
+                </strong>{' '}
+                / hari
+              </div>
+            </div>
+
+            <div className="space-y-2.5">
+              {dayBudgets.map((item) => {
+                const pct =
+                  totalTripBudget > 0
+                    ? Math.round((item.cost / totalTripBudget) * 100)
+                    : 0;
+                const isSelectedDay = activeDay?.id === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setActiveDayId(item.id)}
+                    className={`w-full text-left p-2.5 rounded-xl border transition-colors cursor-pointer space-y-1.5 ${
+                      isSelectedDay
+                        ? 'bg-teal-50/60 border-teal-200'
+                        : 'bg-white border-slate-100 hover:border-slate-200'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span className="font-semibold text-slate-900 truncate">
+                        Hari {item.dayNumber}: {item.title}
+                      </span>
+                      <span className="font-mono font-semibold text-slate-900 tabular-nums shrink-0">
+                        {formatIdr(item.cost)}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <div className="flex-1 h-1.5 bg-slate-100 rounded-full overflow-hidden">
+                        <div
+                          className={`h-full rounded-full transition-all duration-300 ${
+                            isSelectedDay ? 'bg-teal-700' : 'bg-teal-500/70'
+                          }`}
+                          style={{width: `${pct}%`}}
+                        />
+                      </div>
+                      <span className="text-[11px] font-mono text-slate-500 tabular-nums shrink-0">
+                        {item.stopCount} lokasi · {pct}%
+                      </span>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
         </div>
 
         {/* Right Column: Route Map Visualization & Leg Summary */}
@@ -1008,36 +1138,67 @@ export const ItineraryPlanner: React.FC<ItineraryPlannerProps> = ({
                 })}
               </div>
 
-              {routeLoading && (
-                <span className="text-xs font-medium text-teal-800">
-                  Menghitung rute perjalanan...
-                </span>
-              )}
+              <div className="flex items-center gap-2">
+                {validRouteStops.length >= 2 && (
+                  <button
+                    type="button"
+                    disabled={routeLoading}
+                    onClick={() => void runRouteCalculation(true)}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-lg cursor-pointer disabled:opacity-50"
+                  >
+                    <RefreshCw
+                      className={`w-3.5 h-3.5 text-teal-700 ${routeLoading ? 'animate-spin' : ''}`}
+                      aria-hidden="true"
+                    />
+                    {routeLoading ? 'Menghitung...' : 'Hitung Ulang Rute'}
+                  </button>
+                )}
+              </div>
             </div>
 
-            {routeSummary && (
-              <div className="grid grid-cols-3 gap-3 pt-2 border-t border-slate-100 text-xs tabular-nums">
-                <div>
-                  <span className="text-slate-500 block">Total Jarak</span>
-                  <span className="font-mono text-base font-semibold text-slate-900">
-                    {formatDistanceKm(routeSummary.distanceMeters)}
-                  </span>
+            {activeStops.length >= 2 && (
+              <div className="space-y-2.5 pt-2 border-t border-slate-100">
+                <div className="grid grid-cols-3 gap-3 text-xs tabular-nums">
+                  <div>
+                    <span className="text-slate-500 block">Total Jarak Tempuh</span>
+                    <span className="font-mono text-base font-semibold text-slate-900">
+                      {routeLoading
+                        ? 'Menghitung...'
+                        : routeResult
+                        ? formatDistanceKm(routeResult.distanceMeters)
+                        : '—'}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-slate-500 block">Estimasi Waktu Tempuh</span>
+                    <span className="font-mono text-base font-semibold text-slate-900 flex items-center gap-1">
+                      <Clock className="w-3.5 h-3.5 text-teal-700" aria-hidden="true" />
+                      {routeLoading
+                        ? 'Menghitung...'
+                        : routeResult
+                        ? formatDurationId(routeResult.durationMillis)
+                        : '—'}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-slate-500 block">Titik Kunjungan</span>
+                    <span className="font-mono text-base font-semibold text-slate-900">
+                      {activeStops.length} Lokasi
+                    </span>
+                  </div>
                 </div>
-                <div>
-                  <span className="text-slate-500 block">Estimasi Tempuh</span>
-                  <span className="font-mono text-base font-semibold text-slate-900 flex items-center gap-1">
-                    <Clock className="w-3.5 h-3.5 text-teal-700" aria-hidden="true" />
-                    {routeSummary.isGeodesicFallback
-                      ? 'Lintas Pulau'
-                      : formatDurationId(routeSummary.durationMillis)}
-                  </span>
-                </div>
-                <div>
-                  <span className="text-slate-500 block">Titik Kunjungan</span>
-                  <span className="font-mono text-base font-semibold text-slate-900">
-                    {activeStops.length} Lokasi
-                  </span>
-                </div>
+
+                {routeResult && routeResult.coordinates.length > 1 && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-teal-900 bg-teal-50/80 border border-teal-200 rounded-lg px-3 py-1.5">
+                    <span className="inline-flex items-center gap-2 font-medium">
+                      <span className="inline-block w-5 h-1 rounded-full bg-teal-700" />
+                      Garis rute jalan antar destinasi berurutan (OpenRouteService)
+                    </span>
+                    <span className="font-mono tabular-nums text-teal-800">
+                      {routeResult.legs.length} segmen
+                    </span>
+                  </div>
+                )}
               </div>
             )}
 
@@ -1048,56 +1209,119 @@ export const ItineraryPlanner: React.FC<ItineraryPlannerProps> = ({
             )}
           </div>
 
-          {/* Interactive Google Map with Routes API */}
-          {mapsApiKey ? (
-            <ItineraryMapInner
-              stops={activeStops}
-              travelMode={travelMode}
+          {/* Interactive Leaflet Map with OpenStreetMap & Optional OpenRouteService */}
+          <Suspense
+            fallback={
+              <div className="h-[460px] lg:h-[540px] w-full rounded-xl border border-slate-200 bg-slate-100 animate-pulse flex items-center justify-center text-xs font-medium text-slate-500">
+                Memuat peta rute OpenStreetMap...
+              </div>
+            }
+          >
+            <LazyLokaRayaMap
+              routeStops={activeStops}
+              routeCoordinates={routeResult?.coordinates ?? []}
+              showStopConnector={true}
               onSelectDestination={onOpenDestination}
-              onSummaryChange={setRouteSummary}
-              onLoadingChange={setRouteLoading}
-              onErrorChange={setRouteNotice}
+              enableClustering={false}
+              heightClass="h-[460px] lg:h-[540px]"
+              emptyTitle="Belum Ada Destinasi di Hari Ini"
+              emptyDescription="Tambahkan destinasi wisata di panel sebelah kiri untuk memvisualisasikan posisi dan rute perjalanan Anda."
             />
-          ) : (
-            <div className="h-[420px] rounded-xl border border-slate-200 bg-white flex flex-col items-center justify-center p-6 text-center space-y-2">
-              <MapPin className="w-8 h-8 text-teal-700" aria-hidden="true" />
-              <p className="text-sm font-semibold text-slate-900">
-                Peta Rute Google Maps Belum Aktif
-              </p>
-              <p className="text-xs text-slate-500 max-w-md">
-                Atur VITE_GOOGLE_MAPS_API_KEY untuk menampilkan jalur rute interaktif pada peta.
-              </p>
+          </Suspense>
+
+          {/* Per-Leg Breakdown & External Coordinate Navigation */}
+          {routeResult && routeResult.legs.length > 0 && (
+            <div className="bg-white border border-slate-200 rounded-2xl p-4 space-y-3">
+              <h3 className="text-xs font-semibold text-slate-700">
+                Rincian Segmen Rute Hari {activeDay?.dayNumber} (OpenRouteService)
+              </h3>
+              <div className="divide-y divide-slate-100">
+                {routeResult.legs.map((leg, idx) => {
+                  const fromStop = validRouteStops[idx];
+                  const toStop = validRouteStops[idx + 1];
+                  const navUrl =
+                    fromStop && toStop
+                      ? getOpenStreetMapDirectionsUrl(
+                          toStop.lat,
+                          toStop.lng,
+                          fromStop.lat,
+                          fromStop.lng
+                        )
+                      : null;
+                  return (
+                    <div
+                      key={`${leg.fromTitle}-${leg.toTitle}-${idx}`}
+                      className="py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+                    >
+                      <div className="flex items-center gap-2 text-slate-800 min-w-0">
+                        <span className="font-mono text-[11px] font-semibold text-teal-800 shrink-0">
+                          Segmen {idx + 1}
+                        </span>
+                        <span className="truncate font-medium">
+                          {leg.fromTitle} → {leg.toTitle}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-3 shrink-0">
+                        <span className="font-mono text-slate-600 tabular-nums">
+                          {formatDistanceKm(leg.distanceMeters)}
+                          {leg.durationMillis > 0 && (
+                            <> · {formatDurationId(leg.durationMillis)}</>
+                          )}
+                        </span>
+                        {navUrl && (
+                          <a
+                            href={navUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 text-[11px] font-medium text-teal-800 hover:underline"
+                          >
+                            Navigasi
+                            <ExternalLink className="w-3 h-3" aria-hidden="true" />
+                          </a>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
             </div>
           )}
 
-          {/* Per-Leg Breakdown */}
-          {routeSummary && routeSummary.legs.length > 0 && (
-            <div className="bg-white border border-slate-200 rounded-2xl p-4 space-y-3">
+          {/* Fallback Per-Stop External Navigation Links when Routing API is unavailable */}
+          {!routeResult && validRouteStops.length >= 2 && (
+            <div className="bg-white border border-slate-200 rounded-2xl p-4 space-y-2.5">
               <h3 className="text-xs font-semibold text-slate-700">
-                Rincian Segmen Rute Hari {activeDay?.dayNumber}
+                Navigasi Eksternal per Segmen (Tanpa API Routing)
               </h3>
               <div className="divide-y divide-slate-100">
-                {routeSummary.legs.map((leg, idx) => (
-                  <div
-                    key={`${leg.fromTitle}-${leg.toTitle}-${idx}`}
-                    className="py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
-                  >
-                    <div className="flex items-center gap-2 text-slate-800 min-w-0">
-                      <span className="font-mono text-[11px] font-semibold text-teal-800 shrink-0">
-                        Segmen {idx + 1}
+                {validRouteStops.slice(0, -1).map((fromStop, idx) => {
+                  const toStop = validRouteStops[idx + 1];
+                  const navUrl = getOpenStreetMapDirectionsUrl(
+                    toStop.lat,
+                    toStop.lng,
+                    fromStop.lat,
+                    fromStop.lng
+                  );
+                  return (
+                    <div
+                      key={`${fromStop.id}-${toStop.id}-${idx}`}
+                      className="py-2 flex items-center justify-between gap-2 text-xs"
+                    >
+                      <span className="truncate text-slate-700 font-medium">
+                        {idx + 1}. {fromStop.title} → {idx + 2}. {toStop.title}
                       </span>
-                      <span className="truncate font-medium">
-                        {leg.fromTitle} → {leg.toTitle}
-                      </span>
+                      <a
+                        href={navUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-teal-800 hover:underline shrink-0"
+                      >
+                        Buka di OpenStreetMap
+                        <ExternalLink className="w-3 h-3" aria-hidden="true" />
+                      </a>
                     </div>
-                    <div className="font-mono text-slate-600 tabular-nums shrink-0">
-                      {formatDistanceKm(leg.distanceMeters)}
-                      {leg.durationMillis > 0 && (
-                        <> · {formatDurationId(leg.durationMillis)}</>
-                      )}
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
           )}

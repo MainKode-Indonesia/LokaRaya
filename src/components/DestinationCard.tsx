@@ -4,6 +4,7 @@ import {
   CalendarCheck,
   CalendarPlus,
   Check,
+  Clock,
   MapPin,
   Scale,
   Star,
@@ -50,10 +51,10 @@ export const DestinationCard: React.FC<DestinationCardProps> = ({
 
   return (
     <article
-      className={`group bg-white rounded-xl border transition-all duration-200 overflow-hidden flex flex-col ${
+      className={`group bg-white rounded-xl border transition-all duration-300 ease-out hover:scale-[1.02] hover:shadow-lg overflow-hidden flex flex-col ${
         isSelected
           ? 'border-teal-700 ring-1 ring-teal-700/20'
-          : 'border-slate-200 hover:border-slate-300 hover:-translate-y-0.5'
+          : 'border-slate-200 hover:border-slate-300'
       }`}
     >
       {/* 4:3 Image Frame with Zero-Broken-Image Fallback */}
@@ -161,7 +162,6 @@ export const DestinationCard: React.FC<DestinationCardProps> = ({
               </span>
               <span className="text-slate-500">
                 {' '}/ hari · {getBudgetLabel(destination.budgetTier)}
-                {destination.estimatedDurationDays ? ` · ${destination.estimatedDurationDays} hari` : ''}
               </span>
             </div>
 
@@ -178,6 +178,30 @@ export const DestinationCard: React.FC<DestinationCardProps> = ({
               {reviewCount > 0 && (
                 <span className="text-slate-500">({reviewCount})</span>
               )}
+            </div>
+          </div>
+
+          <div className="flex items-center justify-between gap-2 bg-slate-50 border border-slate-200/80 rounded-lg px-2.5 py-1.5">
+            <label
+              htmlFor={`duration-card-${destination.id}`}
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 whitespace-nowrap"
+            >
+              <Clock className="w-3.5 h-3.5 text-teal-700 shrink-0" aria-hidden="true" />
+              Durasi (Hari)
+            </label>
+            <div className="inline-flex items-center gap-1.5">
+              <input
+                id={`duration-card-${destination.id}`}
+                type="number"
+                readOnly
+                aria-label="Durasi (Hari) yang disarankan"
+                value={destination.estimatedDurationDays || 1}
+                onClick={(e) => e.stopPropagation()}
+                className="w-12 px-1.5 py-0.5 text-xs font-mono font-semibold text-center text-slate-900 bg-white border border-slate-200 rounded focus:outline-none tabular-nums cursor-default"
+              />
+              <span className="text-[11px] text-slate-500 whitespace-nowrap">
+                hari disarankan
+              </span>
             </div>
           </div>
 

@@ -1,5 +1,4 @@
-import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
-import {APIProvider} from '@vis.gl/react-google-maps';
+import React, {lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {onAuthStateChanged, type User} from 'firebase/auth';
 import {
   collection,
@@ -11,6 +10,7 @@ import {
   serverTimestamp,
   setDoc,
   where,
+  writeBatch,
 } from 'firebase/firestore';
 import {
   ArrowRight,
@@ -30,13 +30,12 @@ import {AdminDashboard, type AdminSession} from './components/AdminDashboard';
 import {DestinationCard} from './components/DestinationCard';
 import {DestinationComparisonModal} from './components/DestinationComparisonModal';
 import {DestinationDetailModal} from './components/DestinationDetailModal';
-import {ExploreMap} from './components/ExploreMap';
 import {Header, type AppSection} from './components/Header';
 import {ItineraryPlanner} from './components/ItineraryPlanner';
 import {ReviewsHub} from './components/ReviewsHub';
 import {TravelHubView} from './components/TravelHubView';
 import {TripWorkspace} from './components/TripWorkspace';
-import { Trip } from './types/travel';
+import {Trip} from './types/travel';
 import {
   ADMIN_ROOT_EMAIL,
   auth,
@@ -49,7 +48,6 @@ import {
   signInWithGoogle,
   signOutUser,
 } from './lib/firebase';
-import {getGoogleMapsApiKey} from './lib/maps';
 import {
   ACTIVITY_OPTIONS,
   BUDGET_OPTIONS,
@@ -63,15 +61,16 @@ import {
   type DestinationEngagement,
   type HolidayCategory,
   type ItineraryDay,
-  type LivePlaceResult,
   type Review,
 } from './types/travel';
+
+const LazyExploreMap = lazy(() =>
+  import('./components/ExploreMap').then((m) => ({default: m.ExploreMap}))
+);
 
 type SortOption = 'rating' | 'budget-asc' | 'budget-desc' | 'latest';
 
 export default function App() {
-  const mapsApiKey = useMemo(() => getGoogleMapsApiKey(), []);
-  const [quotaExceeded, setQuotaExceeded] = useState(false);
 
   // Auth state
   const [user, setUser] = useState<User | null>(null);
@@ -99,8 +98,6 @@ export default function App() {
   const [modalDestination, setModalDestination] = useState<Destination | null>(
     null
   );
-  const [prefillForAdmin, setPrefillForAdmin] =
-    useState<LivePlaceResult | null>(null);
 
   // Firestore data
   const [destinations, setDestinations] = useState<Destination[]>([]);
@@ -108,7 +105,6 @@ export default function App() {
   const [reviews, setReviews] = useState<Review[]>([]);
   const [engagements, setEngagements] = useState<DestinationEngagement[]>([]);
   const [savedIds, setSavedIds] = useState<string[]>([]);
-  const [livePlaces, setLivePlaces] = useState<LivePlaceResult[]>([]);
   const [pendingDeepLinkDestId, setPendingDeepLinkDestId] = useState<string | null>(
     () => {
       if (typeof window === 'undefined') return null;
@@ -145,13 +141,6 @@ export default function App() {
   const [compareLimitNotice, setCompareLimitNotice] = useState(false);
 
   const explorerSectionRef = useRef<HTMLDivElement | null>(null);
-
-  // Listen to Google Maps quota exceeded custom event
-  useEffect(() => {
-    const onQuota = () => setQuotaExceeded(true);
-    window.addEventListener('gmp-quota-exceeded', onQuota);
-    return () => window.removeEventListener('gmp-quota-exceeded', onQuota);
-  }, []);
 
   // Auth listener
   useEffect(() => {
@@ -568,6 +557,49 @@ export default function App() {
     [itineraryDays.length, user]
   );
 
+  const handleReorderItineraryDays = useCallback(
+    async (orderedDayIds: string[]): Promise<void> => {
+      const dayById = new Map(itineraryDays.map((d) => [d.id, d]));
+      const reordered: ItineraryDay[] = [];
+      orderedDayIds.forEach((id) => {
+        const found = dayById.get(id);
+        if (found) {
+          reordered.push({
+            ...found,
+            dayNumber: Math.min(30, reordered.length + 1),
+          });
+          dayById.delete(id);
+        }
+      });
+      dayById.forEach((remaining) => {
+        reordered.push({
+          ...remaining,
+          dayNumber: Math.min(30, reordered.length + 1),
+        });
+      });
+
+      if (user && user.emailVerified) {
+        const batch = writeBatch(db);
+        reordered.forEach((day) => {
+          const ref = doc(db, 'users', user.uid, 'itineraryDays', day.id);
+          batch.set(ref, buildItineraryDayPayload(day));
+        });
+        try {
+          await batch.commit();
+        } catch (error) {
+          handleFirestoreError(
+            error,
+            OperationType.WRITE,
+            `users/${user.uid}/itineraryDays`
+          );
+        }
+      } else {
+        setLocalDays(reordered);
+      }
+    },
+    [itineraryDays, user]
+  );
+
   const handleAddToItineraryDay = useCallback(
     async (destinationId: string, dayId: string): Promise<void> => {
       const target = itineraryDays.find((d) => d.id === dayId);
@@ -743,7 +775,7 @@ export default function App() {
         return false;
       }
       if (q) {
-        const haystack = `${dest.title} ${dest.city} ${dest.region} ${dest.description} ${dest.activities.join(' ')}`.toLowerCase();
+        const haystack = `${dest.title} ${dest.city} ${dest.region} ${dest.address} ${getCategoryLabel(dest.category)} ${dest.description} ${dest.activities.join(' ')}`.toLowerCase();
         if (!haystack.includes(q)) return false;
       }
       return true;
@@ -803,11 +835,6 @@ export default function App() {
     }
   };
 
-  const handleImportLivePlaceToAdmin = (place: LivePlaceResult) => {
-    setPrefillForAdmin(place);
-    setActiveSection('admin');
-  };
-
   const comparedDestinations = useMemo(
     () =>
       compareIds
@@ -844,26 +871,8 @@ export default function App() {
     setCompareLimitNotice(false);
   }, []);
 
-  const mainContent = (
+  return (
     <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900">
-      {/* Mandatory Demo Key Quota Banner */}
-      {quotaExceeded && (
-        <div className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 text-xs md:text-sm text-center sticky top-0 z-50 shadow-sm">
-          <span>
-            Google Maps Platform quota reached. If you are the app owner, visit{' '}
-            <a
-              href="https://developers.google.com/maps/ai/ai-studio?utm_campaign=gmp_mcp_codeassist_v1_aistudio#quota_exceeded_errors"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="underline font-semibold text-amber-950 hover:text-amber-800"
-            >
-              maps developer site
-            </a>{' '}
-            for instructions to update your account.
-          </span>
-        </div>
-      )}
-
       <Header
         activeSection={activeSection}
         onNavigate={setActiveSection}
@@ -1288,7 +1297,7 @@ export default function App() {
                       </h3>
                       <p className="text-sm text-slate-500 max-w-md mx-auto">
                         {activeDestinations.length === 0
-                          ? 'Katalog destinasi wisata sedang dalam proses kurasi pengelola. Sementara itu Anda dapat menjelajahi titik wisata langsung lewat Google Places di bawah ini.'
+                          ? 'Katalog destinasi wisata sedang dalam proses kurasi pengelola. Silakan kembali beberapa saat lagi atau masuk ke Dashboard Admin untuk menambahkan destinasi.'
                           : 'Coba longgarkan filter kategori, budget, atau preferensi kegiatan untuk melihat lebih banyak pilihan.'}
                       </p>
                       <div className="flex items-center justify-center gap-3 pt-1">
@@ -1355,17 +1364,24 @@ export default function App() {
                         Peta Lokasi Interaktif
                       </span>
                       <span className="tabular-nums">
-                        {filteredDestinations.length + livePlaces.length} titik lokasi
+                        {filteredDestinations.length} titik lokasi
                       </span>
                     </div>
-                    <ExploreMap
-                      destinations={filteredDestinations}
-                      livePlaces={livePlaces}
-                      reviewStats={reviewStats}
-                      selectedDestinationId={selectedDestinationId}
-                      onSelectDestination={openDestinationDetail}
-                      heightClass="h-[480px] lg:h-[580px]"
-                    />
+                    <Suspense
+                      fallback={
+                        <div className="h-[480px] lg:h-[580px] w-full rounded-xl border border-slate-200 bg-slate-100 animate-pulse flex items-center justify-center text-xs font-medium text-slate-500">
+                          Memuat peta interaktif OpenStreetMap...
+                        </div>
+                      }
+                    >
+                      <LazyExploreMap
+                        destinations={filteredDestinations}
+                        reviewStats={reviewStats}
+                        selectedDestinationId={selectedDestinationId}
+                        onSelectDestination={openDestinationDetail}
+                        heightClass="h-[480px] lg:h-[580px]"
+                      />
+                    </Suspense>
                   </div>
                 )}
               </div>
@@ -1415,14 +1431,21 @@ export default function App() {
                 </div>
               </div>
 
-              <ExploreMap
-                destinations={filteredDestinations}
-                livePlaces={livePlaces}
-                reviewStats={reviewStats}
-                selectedDestinationId={selectedDestinationId}
-                onSelectDestination={openDestinationDetail}
-                heightClass="h-[580px]"
-              />
+              <Suspense
+                fallback={
+                  <div className="h-[580px] w-full rounded-xl border border-slate-200 bg-slate-100 animate-pulse flex items-center justify-center text-xs font-medium text-slate-500">
+                    Memuat peta interaktif OpenStreetMap...
+                  </div>
+                }
+              >
+                <LazyExploreMap
+                  destinations={filteredDestinations}
+                  reviewStats={reviewStats}
+                  selectedDestinationId={selectedDestinationId}
+                  onSelectDestination={openDestinationDetail}
+                  heightClass="h-[580px]"
+                />
+              </Suspense>
             </section>
           </div>
         )}
@@ -1459,6 +1482,7 @@ export default function App() {
               onCreateDay={handleCreateItineraryDay}
               onUpdateDay={handleUpdateItineraryDay}
               onDeleteDay={handleDeleteItineraryDay}
+              onReorderDays={handleReorderItineraryDays}
               onOpenDestination={openDestinationDetail}
               onRequestSignIn={() => void handleSignIn()}
             />
@@ -1493,8 +1517,6 @@ export default function App() {
               }}
               destinations={destinations}
               reviews={reviews}
-              prefillPlace={prefillForAdmin}
-              onClearPrefill={() => setPrefillForAdmin(null)}
               onRequestSignIn={() => void handleSignIn()}
             />
           </div>
@@ -1648,31 +1670,16 @@ export default function App() {
               {isAdminAuthenticated ? 'Dashboard Admin' : 'Login Admin'}
             </button>
             <a
-              href="https://cloud.google.com/maps-platform/terms?utm_campaign=gmp_mcp_codeassist_v1_aistudio"
+              href="https://www.openstreetmap.org/copyright"
               target="_blank"
               rel="noopener noreferrer"
               className="hover:text-slate-900"
             >
-              Ketentuan Google Maps
+              Peta &copy; OpenStreetMap contributors
             </a>
           </div>
         </div>
       </footer>
     </div>
-  );
-
-  if (!mapsApiKey) {
-    return mainContent;
-  }
-
-  return (
-    <APIProvider
-      apiKey={mapsApiKey}
-      libraries={['places', 'marker', 'routes', 'core']}
-      language="id"
-      region="ID"
-    >
-      {mainContent}
-    </APIProvider>
   );
 }
