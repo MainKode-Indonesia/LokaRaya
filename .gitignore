@@ -1,0 +1,20 @@
+# Dependencies
+node_modules/
+dist/
+build/
+coverage/
+
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+service-account*.json
+firebase-debug.log
+.firebase/
+
+# Caches & Local data
+.gmp_cache/
+.DS_Store
+*.log

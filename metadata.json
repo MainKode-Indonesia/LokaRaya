@@ -1,0 +1,6 @@
+{
+  "name": "LokaRaya — Kurasi Destinasi & Peta Wisata",
+  "description": "Platform rekomendasi destinasi wisata dengan filter kategori liburan, budget, preferensi kegiatan, integrasi Google Maps, ulasan pengguna, dan dashboard admin.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

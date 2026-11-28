@@ -1,0 +1,388 @@
+{
+  "entities": {
+    "Destination": {
+      "title": "Destination",
+      "description": "Kurasi destinasi wisata yang dikelola oleh admin termasuk kategori liburan, tier budget, preferensi kegiatan, dan koordinat peta.",
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120,
+          "description": "Nama destinasi wisata."
+        },
+        "city": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80,
+          "description": "Kota atau kabupaten lokasi destinasi."
+        },
+        "region": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80,
+          "description": "Provinsi atau kawasan wisata."
+        },
+        "address": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 240,
+          "description": "Alamat lengkap destinasi."
+        },
+        "placeId": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Google Place ID opsional dari Google Places API."
+        },
+        "category": {
+          "type": "string",
+          "enum": ["pantai", "pegunungan", "budaya", "kuliner", "keluarga", "petualangan"],
+          "description": "Kategori liburan utama."
+        },
+        "budgetTier": {
+          "type": "string",
+          "enum": ["hemat", "menengah", "eksklusif"],
+          "description": "Klasifikasi budget liburan."
+        },
+        "estimatedCostIdr": {
+          "type": "number",
+          "description": "Estimasi biaya harian per orang dalam Rupiah (IDR)."
+        },
+        "activities": {
+          "type": "array",
+          "description": "Daftar preferensi kegiatan yang tersedia di destinasi (1-8 item)."
+        },
+        "description": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 2000,
+          "description": "Deskripsi lengkap destinasi wisata."
+        },
+        "visitTips": {
+          "type": "string",
+          "maxLength": 600,
+          "description": "Tips waktu terbaik dan persiapan kunjungan."
+        },
+        "openHours": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Jam operasional destinasi."
+        },
+        "imageUrl": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Path atau URL gambar sampul destinasi."
+        },
+        "lat": {
+          "type": "number",
+          "description": "Koordinat garis lintang (latitude)."
+        },
+        "lng": {
+          "type": "number",
+          "description": "Koordinat garis bujur (longitude)."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "draft"],
+          "description": "Status publikasi destinasi."
+        },
+        "createdBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID admin pembuat entri."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp server saat dibuat."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp server saat terakhir diperbarui."
+        }
+      },
+      "required": [
+        "title",
+        "city",
+        "region",
+        "address",
+        "category",
+        "budgetTier",
+        "estimatedCostIdr",
+        "activities",
+        "description",
+        "visitTips",
+        "openHours",
+        "imageUrl",
+        "lat",
+        "lng",
+        "status",
+        "createdBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Review": {
+      "title": "Review",
+      "description": "Ulasan dan rating pengguna untuk suatu destinasi wisata.",
+      "type": "object",
+      "properties": {
+        "destinationId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "ID dokumen destinasi yang diulas."
+        },
+        "destinationTitle": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120,
+          "description": "Judul destinasi saat ulasan ditulis."
+        },
+        "authorId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID penulis ulasan."
+        },
+        "authorName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Nama tampilan penulis ulasan."
+        },
+        "authorPhoto": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "URL avatar penulis ulasan."
+        },
+        "rating": {
+          "type": "number",
+          "description": "Skor bintang dari 1 sampai 5."
+        },
+        "tripType": {
+          "type": "string",
+          "enum": ["Solo", "Pasangan", "Keluarga", "Grup Teman"],
+          "description": "Tipe perjalanan pengunjung."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120,
+          "description": "Judul singkat ulasan."
+        },
+        "comment": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 1500,
+          "description": "Isi ulasan lengkap pengalaman wisata."
+        },
+        "activitiesDone": {
+          "type": "array",
+          "description": "Kegiatan yang dilakukan pengunjung (0-8 item)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp server saat ulasan dibuat."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp server saat ulasan diperbarui."
+        }
+      },
+      "required": [
+        "destinationId",
+        "destinationTitle",
+        "authorId",
+        "authorName",
+        "authorPhoto",
+        "rating",
+        "tripType",
+        "title",
+        "comment",
+        "activitiesDone",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Daftar UID admin terverifikasi yang dapat mengelola katalog destinasi.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 120,
+          "description": "Email admin."
+        },
+        "addedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "UID admin yang menambahkan."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp server saat ditambahkan."
+        }
+      },
+      "required": ["email", "addedBy", "createdAt"]
+    },
+    "UserPreferences": {
+      "title": "UserPreferences",
+      "description": "Preferensi dan daftar destinasi tersimpan milik pengguna.",
+      "type": "object",
+      "properties": {
+        "savedDestinationIds": {
+          "type": "array",
+          "description": "Daftar ID destinasi favorit pengguna (maks 50)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp server saat terakhir diperbarui."
+        }
+      },
+      "required": ["savedDestinationIds", "updatedAt"]
+    },
+    "ItineraryDay": {
+      "title": "ItineraryDay",
+      "description": "Rencana perjalanan harian pengguna yang menyimpan urutan ID destinasi untuk hari tertentu.",
+      "type": "object",
+      "properties": {
+        "dayNumber": {
+          "type": "number",
+          "description": "Nomor urut hari perjalanan (1-30)."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Judul atau tema hari perjalanan."
+        },
+        "destinationIds": {
+          "type": "array",
+          "description": "Urutan ID destinasi pada hari tersebut (maks 15)."
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Catatan singkat perjalanan untuk hari ini."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp server saat terakhir diperbarui."
+        }
+      },
+      "required": ["dayNumber", "title", "destinationIds", "notes", "updatedAt"]
+    },
+    "DestinationEngagement": {
+      "title": "DestinationEngagement",
+      "description": "Catatan aktivitas simpan atau penambahan ke itinerary pengguna untuk menghitung tren destinasi terkini.",
+      "type": "object",
+      "properties": {
+        "destinationId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "ID destinasi wisata terkait."
+        },
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID pengguna yang melakukan aksi."
+        },
+        "action": {
+          "type": "string",
+          "enum": ["save", "itinerary"],
+          "description": "Jenis interaksi: simpan favorit atau tambah ke itinerary."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp server saat interaksi dicatat."
+        }
+      },
+      "required": ["destinationId", "userId", "action", "createdAt"]
+    },
+    "Trip": {
+      "title": "Trip",
+      "description": "Perjalanan pribadi pengguna pada Travel Hub.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "userId": { "type": "string" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 150 },
+        "destination": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "description": { "type": "string", "maxLength": 1000 },
+        "coverImage": { "type": "string", "maxLength": 500 },
+        "startDate": { "type": "string" },
+        "startTime": { "type": "string" },
+        "endDate": { "type": "string" },
+        "endTime": { "type": "string" },
+        "departureLocation": { "type": "string" },
+        "mainTransport": { "type": "string" },
+        "accommodation": { "type": "string" },
+        "participantCount": { "type": "number" },
+        "participants": { "type": "array" },
+        "targetBudget": { "type": "number" },
+        "notes": { "type": "string" },
+        "status": {
+          "type": "string",
+          "enum": ["planning", "upcoming", "ongoing", "completed"]
+        },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "title", "destination", "status"]
+    }
+  },
+  "firestore": {
+    "/destinations/{destinationId}": {
+      "schema": { "$ref": "#/entities/Destination" },
+      "description": "Katalog destinasi wisata yang dikelola admin."
+    },
+    "/reviews/{reviewId}": {
+      "schema": { "$ref": "#/entities/Review" },
+      "description": "Ulasan pengguna untuk destinasi wisata."
+    },
+    "/admins/{adminUid}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Dokumen peran admin tambahan."
+    },
+    "/users/{userId}/preferences/{docId}": {
+      "schema": { "$ref": "#/entities/UserPreferences" },
+      "description": "Preferensi pengguna terisolasi per UID."
+    },
+    "/users/{userId}/private/preferences": {
+      "schema": { "$ref": "#/entities/UserPreferences" },
+      "description": "Preferensi privat pengguna yang diisolasi per UID."
+    },
+    "/users/{userId}/itineraryDays/{dayId}": {
+      "schema": { "$ref": "#/entities/ItineraryDay" },
+      "description": "Daftar rencana perjalanan harian milik pengguna yang diisolasi per UID."
+    },
+    "/users/{userId}/trips/{tripId}": {
+      "schema": { "$ref": "#/entities/Trip" },
+      "description": "Workspace data perjalanan pengguna terisolasi per UID beserta subkoleksi persiapannya."
+    },
+    "/destinationEngagements/{engagementId}": {
+      "schema": { "$ref": "#/entities/DestinationEngagement" },
+      "description": "Agregasi aktivitas simpan dan itinerary pengguna tanpa PII untuk fitur Trending Now."
+    }
+  }
+}
+

@@ -1,0 +1,265 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isAdminToken() {
+      return isVerified() && request.auth.token.email == 'muhamadnaufal594@gmail.com';
+    }
+
+    function isAdmin() {
+      return isAdminToken() || (isVerified() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+    }
+
+    function isOwner(userId) {
+      return isVerified() && request.auth.uid == userId;
+    }
+
+    // --- Entity Validation Blueprints ---
+    function isValidDestination(data) {
+      return data.keys().hasAll([
+        'title', 'city', 'region', 'address', 'category', 'budgetTier',
+        'estimatedCostIdr', 'activities', 'description', 'visitTips',
+        'openHours', 'imageUrl', 'lat', 'lng', 'status',
+        'createdBy', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'title', 'city', 'region', 'address', 'placeId', 'category', 'budgetTier',
+        'estimatedCostIdr', 'activities', 'description', 'visitTips',
+        'openHours', 'imageUrl', 'lat', 'lng', 'status',
+        'createdBy', 'createdAt', 'updatedAt'
+      ])
+      && data.title is string && data.title.size() >= 2 && data.title.size() <= 120
+      && data.city is string && data.city.size() >= 2 && data.city.size() <= 80
+      && data.region is string && data.region.size() >= 2 && data.region.size() <= 80
+      && data.address is string && data.address.size() >= 3 && data.address.size() <= 240
+      && (!data.keys().hasAny(['placeId']) || (data.placeId is string && data.placeId.size() <= 128))
+      && data.category in ['pantai', 'pegunungan', 'budaya', 'kuliner', 'keluarga', 'petualangan']
+      && data.budgetTier in ['hemat', 'menengah', 'eksklusif']
+      && (data.estimatedCostIdr is int || data.estimatedCostIdr is float)
+      && data.estimatedCostIdr >= 0 && data.estimatedCostIdr <= 100000000
+      && data.activities is list && data.activities.size() >= 1 && data.activities.size() <= 8
+      && data.activities[0] is string && data.activities[0].size() <= 40
+      && data.description is string && data.description.size() >= 10 && data.description.size() <= 2000
+      && data.visitTips is string && data.visitTips.size() <= 600
+      && data.openHours is string && data.openHours.size() <= 120
+      && data.imageUrl is string && data.imageUrl.size() <= 500
+      && (data.lat is int || data.lat is float) && data.lat >= -90 && data.lat <= 90
+      && (data.lng is int || data.lng is float) && data.lng >= -180 && data.lng <= 180
+      && data.status in ['active', 'draft']
+      && isValidId(data.createdBy)
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidReview(data) {
+      return data.keys().hasAll([
+        'destinationId', 'destinationTitle', 'authorId', 'authorName',
+        'authorPhoto', 'rating', 'tripType', 'title', 'comment',
+        'activitiesDone', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'destinationId', 'destinationTitle', 'authorId', 'authorName',
+        'authorPhoto', 'rating', 'tripType', 'title', 'comment',
+        'activitiesDone', 'createdAt', 'updatedAt'
+      ])
+      && isValidId(data.destinationId)
+      && data.destinationTitle is string && data.destinationTitle.size() >= 2 && data.destinationTitle.size() <= 120
+      && isValidId(data.authorId)
+      && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 80
+      && data.authorPhoto is string && data.authorPhoto.size() <= 500
+      && (data.rating is int || data.rating is float) && data.rating >= 1 && data.rating <= 5
+      && data.tripType in ['Solo', 'Pasangan', 'Keluarga', 'Grup Teman']
+      && data.title is string && data.title.size() >= 2 && data.title.size() <= 120
+      && data.comment is string && data.comment.size() >= 5 && data.comment.size() <= 1500
+      && data.activitiesDone is list && data.activitiesDone.size() <= 8
+      && (data.activitiesDone.size() == 0 || (data.activitiesDone[0] is string && data.activitiesDone[0].size() <= 40))
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidAdminRecord(data) {
+      return data.keys().hasAll(['email', 'addedBy', 'createdAt'])
+      && data.keys().hasOnly(['email', 'addedBy', 'createdAt'])
+      && data.email is string && data.email.size() >= 3 && data.email.size() <= 120
+      && isValidId(data.addedBy)
+      && data.createdAt is timestamp;
+    }
+
+    function isValidUserPreferences(data) {
+      return data.keys().hasAll(['savedDestinationIds', 'updatedAt'])
+      && data.keys().hasOnly(['savedDestinationIds', 'updatedAt'])
+      && data.savedDestinationIds is list && data.savedDestinationIds.size() <= 50
+      && (data.savedDestinationIds.size() == 0 || isValidId(data.savedDestinationIds[0]))
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidItineraryDay(data) {
+      return data.keys().hasAll(['dayNumber', 'title', 'destinationIds', 'notes', 'updatedAt'])
+      && data.keys().hasOnly(['dayNumber', 'title', 'destinationIds', 'notes', 'updatedAt'])
+      && data.dayNumber is int && data.dayNumber >= 1 && data.dayNumber <= 30
+      && data.title is string && data.title.size() >= 1 && data.title.size() <= 80
+      && data.destinationIds is list && data.destinationIds.size() <= 15
+      && (data.destinationIds.size() == 0 || isValidId(data.destinationIds[0]))
+      && data.notes is string && data.notes.size() <= 500
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidDestinationEngagement(data) {
+      return data.keys().hasAll(['destinationId', 'userId', 'action', 'createdAt'])
+      && data.keys().hasOnly(['destinationId', 'userId', 'action', 'createdAt'])
+      && isValidId(data.destinationId)
+      && isValidId(data.userId)
+      && data.action in ['save', 'itinerary']
+      && data.createdAt is timestamp;
+    }
+
+    function isValidTrip(data) {
+      return data.keys().hasAll(['id', 'userId', 'title', 'destination', 'status'])
+      && isValidId(data.userId)
+      && isValidId(data.id)
+      && data.title is string && data.title.size() >= 1 && data.title.size() <= 150
+      && data.destination is string && data.destination.size() >= 1 && data.destination.size() <= 120
+      && data.status in ['planning', 'upcoming', 'ongoing', 'completed'];
+    }
+
+    // --- Collection Rules ---
+    match /destinations/{destinationId} {
+      allow get: if isValidId(destinationId) && (existing().status == 'active' || isAdmin());
+      allow list: if existing().status == 'active' || isAdminToken();
+
+      allow create: if isSignedIn()
+        && isValidId(destinationId)
+        && isValidDestination(incoming())
+        && isAdmin()
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isSignedIn()
+        && isValidId(destinationId)
+        && isValidDestination(incoming())
+        && isAdmin()
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'city', 'region', 'address', 'placeId', 'category',
+          'budgetTier', 'estimatedCostIdr', 'activities', 'description',
+          'visitTips', 'openHours', 'imageUrl', 'lat', 'lng', 'status', 'updatedAt'
+        ]);
+
+      allow delete: if isSignedIn() && isValidId(destinationId) && isAdmin();
+    }
+
+    match /reviews/{reviewId} {
+      allow get: if isValidId(reviewId);
+      allow list: if existing().rating >= 1;
+
+      allow create: if isSignedIn()
+        && isValidId(reviewId)
+        && isValidReview(incoming())
+        && isVerified()
+        && incoming().authorId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && get(/databases/$(database)/documents/destinations/$(incoming().destinationId)).data.status == 'active';
+
+      allow update: if isSignedIn()
+        && isValidId(reviewId)
+        && isValidReview(incoming())
+        && isVerified()
+        && (
+          isAdmin() || (
+            existing().authorId == request.auth.uid
+            && incoming().authorId == existing().authorId
+            && incoming().destinationId == existing().destinationId
+            && incoming().createdAt == existing().createdAt
+            && incoming().updatedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'rating', 'tripType', 'title', 'comment', 'activitiesDone', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isSignedIn()
+        && isValidId(reviewId)
+        && isVerified()
+        && (isAdmin() || existing().authorId == request.auth.uid);
+    }
+
+    match /admins/{adminUid} {
+      allow get: if isSignedIn() && isValidId(adminUid) && isVerified() && (request.auth.uid == adminUid || isAdminToken());
+      allow list: if isAdminToken();
+      allow create: if isSignedIn() && isValidId(adminUid) && isValidAdminRecord(incoming()) && isAdminToken() && incoming().addedBy == request.auth.uid && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isSignedIn() && isValidId(adminUid) && isAdminToken();
+    }
+
+    match /users/{userId}/preferences/{docId} {
+      allow read, write: if request.auth != null && request.auth.uid == userId;
+    }
+
+    match /users/{userId}/private/{docId} {
+      allow read, write: if request.auth != null && request.auth.uid == userId;
+    }
+
+    match /users/{userId}/itineraryDays/{dayId} {
+      allow read, write: if request.auth != null && request.auth.uid == userId;
+    }
+
+    match /users/{userId}/trips/{tripId} {
+      allow read, write: if request.auth != null && request.auth.uid == userId;
+
+      match /{subcollection}/{docId} {
+        allow read, write: if request.auth != null && request.auth.uid == userId;
+      }
+    }
+
+    match /destinationEngagements/{engagementId} {
+      allow get: if isValidId(engagementId);
+      allow list: if existing().action == 'save' || existing().action == 'itinerary';
+
+      allow create: if isSignedIn()
+        && isValidId(engagementId)
+        && isValidDestinationEngagement(incoming())
+        && isVerified()
+        && incoming().userId == request.auth.uid
+        && engagementId == (incoming().userId + '_' + incoming().action + '_' + incoming().destinationId)
+        && incoming().createdAt == request.time
+        && get(/databases/$(database)/documents/destinations/$(incoming().destinationId)).data.status == 'active';
+
+      allow update: if false;
+
+      allow delete: if isSignedIn()
+        && isValidId(engagementId)
+        && isVerified()
+        && existing().userId == request.auth.uid;
+    }
+  }
+}
