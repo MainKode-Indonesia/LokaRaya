@@ -149,23 +149,12 @@ service cloud.firestore {
       && data.status in ['planning', 'upcoming', 'ongoing', 'completed'];
     }
 
-    function isValidDestinationChecklist(data, destinationId) {
-      return data.keys().hasAll(['destinationId', 'items', 'updatedAt'])
-      && data.keys().hasOnly(['destinationId', 'items', 'updatedAt'])
+    function isValidDestinationNote(data, destinationId) {
+      return data.keys().hasAll(['destinationId', 'note', 'updatedAt'])
+      && data.keys().hasOnly(['destinationId', 'note', 'updatedAt'])
       && isValidId(data.destinationId)
       && data.destinationId == destinationId
-      && data.items is list && data.items.size() <= 40
-      && (
-        data.items.size() == 0 || (
-          data.items[0] is map
-          && data.items[0].keys().hasAll(['id', 'label', 'checked'])
-          && data.items[0].keys().hasOnly(['id', 'label', 'checked', 'isCustom'])
-          && data.items[0].id is string && data.items[0].id.size() >= 1 && data.items[0].id.size() <= 64
-          && data.items[0].label is string && data.items[0].label.size() >= 1 && data.items[0].label.size() <= 80
-          && data.items[0].checked is bool
-          && (!data.items[0].keys().hasAny(['isCustom']) || data.items[0].isCustom is bool)
-        )
-      )
+      && data.note is string && data.note.size() <= 2000
       && data.updatedAt is timestamp;
     }
 
@@ -262,19 +251,19 @@ service cloud.firestore {
       }
     }
 
-    match /users/{userId}/destinationChecklists/{destinationId} {
+    match /users/{userId}/destinationNotes/{destinationId} {
       allow get: if isOwner(userId) && isValidId(destinationId);
       allow list: if isOwner(userId);
       allow create: if isOwner(userId)
         && isValidId(destinationId)
-        && isValidDestinationChecklist(incoming(), destinationId)
+        && isValidDestinationNote(incoming(), destinationId)
         && incoming().updatedAt == request.time;
       allow update: if isOwner(userId)
         && isValidId(destinationId)
-        && isValidDestinationChecklist(incoming(), destinationId)
+        && isValidDestinationNote(incoming(), destinationId)
         && incoming().destinationId == existing().destinationId
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['items', 'updatedAt']);
+        && incoming().diff(existing()).affectedKeys().hasOnly(['note', 'updatedAt']);
       allow delete: if isOwner(userId) && isValidId(destinationId);
     }
 

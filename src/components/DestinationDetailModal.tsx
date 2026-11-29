@@ -1,4 +1,4 @@
-import React, {lazy, Suspense, useEffect, useMemo, useState} from 'react';
+import React, {lazy, Suspense, useEffect, useMemo, useRef, useState} from 'react';
 import type {User} from 'firebase/auth';
 import {
   addDoc,
@@ -10,7 +10,6 @@ import {
   updateDoc,
 } from 'firebase/firestore';
 import {
-  Backpack,
   Bookmark,
   Calendar,
   CalendarPlus,
@@ -24,11 +23,11 @@ import {
   Droplets,
   Edit3,
   ExternalLink,
+  FileText,
   MapPin,
   MessageCircle,
-  Plus,
   RefreshCw,
-  RotateCcw,
+  Save,
   Scale,
   Share2,
   Sparkles,
@@ -40,7 +39,7 @@ import {
   X,
 } from 'lucide-react';
 import {
-  buildDestinationChecklistPayload,
+  buildDestinationNotePayload,
   buildReviewPayload,
   db,
   handleFirestoreError,
@@ -68,12 +67,10 @@ import {
   getBudgetLabel,
   getCategoryLabel,
   getDefaultCoverForCategory,
-  getDefaultPackingChecklist,
   TRIP_TYPES,
   type Destination,
   type ItineraryDay,
   type LocalTravelTips,
-  type PackingChecklistItem,
   type Review,
   type TripType,
 } from '../types/travel';
@@ -154,15 +151,15 @@ export const DestinationDetailModal: React.FC<DestinationDetailModalProps> = ({
   const [addingItinerary, setAddingItinerary] = useState(false);
   const [itineraryFeedback, setItineraryFeedback] = useState<string | null>(null);
 
-  // Packing Checklist (Checklist Perlengkapan) state
-  const [checklistItems, setChecklistItems] = useState<PackingChecklistItem[]>(() =>
-    getDefaultPackingChecklist(destination)
-  );
-  const [checklistLoading, setChecklistLoading] = useState(true);
-  const [checklistSaving, setChecklistSaving] = useState(false);
-  const [checklistSavedHint, setChecklistSavedHint] = useState(false);
-  const [checklistError, setChecklistError] = useState<string | null>(null);
-  const [newChecklistLabel, setNewChecklistLabel] = useState('');
+  // Catatan Perjalanan (Free-text Travel Notes persisted to Firestore) state
+  const [travelNote, setTravelNote] = useState('');
+  const [savedTravelNote, setSavedTravelNote] = useState('');
+  const [hasCloudNoteDoc, setHasCloudNoteDoc] = useState(false);
+  const [noteLoading, setNoteLoading] = useState(true);
+  const [noteSaving, setNoteSaving] = useState(false);
+  const [noteSavedHint, setNoteSavedHint] = useState(false);
+  const [noteError, setNoteError] = useState<string | null>(null);
+  const noteDirtyRef = useRef(false);
 
   // Review form state
   const [editingReviewId, setEditingReviewId] = useState<string | null>(null);
@@ -279,197 +276,193 @@ export const DestinationDetailModal: React.FC<DestinationDetailModalProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [destination.id, destination.lat, destination.lng]);
 
-  // Subscribe to destination packing checklist (Firestore for signed-in users, localStorage fallback for guests)
+  // Subscribe to destination travel note (Firestore for signed-in users, localStorage fallback for guests)
   useEffect(() => {
-    const localKey = `lokaraya_checklist_${destination.id}`;
-    setNewChecklistLabel('');
-    setChecklistError(null);
-    setChecklistSavedHint(false);
+    const localKey = `lokaraya_note_${destination.id}`;
+    noteDirtyRef.current = false;
+    setNoteError(null);
+    setNoteSavedHint(false);
+    setHasCloudNoteDoc(false);
 
-    const readLocalChecklist = (): PackingChecklistItem[] => {
-      if (typeof window === 'undefined') {
-        return getDefaultPackingChecklist(destination);
-      }
+    const readLocalNote = (): string => {
+      if (typeof window === 'undefined') return '';
       try {
-        const raw = window.localStorage.getItem(localKey);
-        if (raw) {
-          const parsed = JSON.parse(raw) as unknown;
-          if (Array.isArray(parsed)) {
-            return parsed
-              .filter(
-                (item): item is PackingChecklistItem =>
-                  Boolean(item) &&
-                  typeof item === 'object' &&
-                  typeof (item as PackingChecklistItem).id === 'string' &&
-                  typeof (item as PackingChecklistItem).label === 'string'
-              )
-              .slice(0, 40)
-              .map((item) => ({
-                id: item.id,
-                label: item.label.trim().slice(0, 80),
-                checked: Boolean(item.checked),
-                isCustom: Boolean(item.isCustom),
-              }));
-          }
-        }
+        return (window.localStorage.getItem(localKey) ?? '').slice(0, 2000);
       } catch {
-        // Ignore malformed localStorage cache
+        return '';
       }
-      return getDefaultPackingChecklist(destination);
     };
 
     if (!user || !user.emailVerified || !isValidDocumentId(destination.id)) {
-      setChecklistItems(readLocalChecklist());
-      setChecklistLoading(false);
+      const localText = readLocalNote();
+      setTravelNote(localText);
+      setSavedTravelNote(localText);
+      setNoteLoading(false);
       return;
     }
 
-    setChecklistLoading(true);
-    const checklistRef = doc(
+    setNoteLoading(true);
+    const noteRef = doc(
       db,
       'users',
       user.uid,
-      'destinationChecklists',
+      'destinationNotes',
       destination.id
     );
 
     const unsub = onSnapshot(
-      checklistRef,
+      noteRef,
       (snap) => {
         if (snap.exists()) {
-          const data = snap.data() as {items?: unknown};
-          if (Array.isArray(data.items)) {
-            const loaded: PackingChecklistItem[] = data.items
-              .filter(
-                (item): item is PackingChecklistItem =>
-                  Boolean(item) &&
-                  typeof item === 'object' &&
-                  typeof (item as PackingChecklistItem).id === 'string' &&
-                  typeof (item as PackingChecklistItem).label === 'string'
-              )
-              .slice(0, 40)
-              .map((item) => ({
-                id: item.id,
-                label: item.label.trim().slice(0, 80),
-                checked: Boolean(item.checked),
-                isCustom: Boolean(item.isCustom),
-              }));
-            setChecklistItems(loaded);
-          } else {
-            setChecklistItems(getDefaultPackingChecklist(destination));
+          const data = snap.data() as {note?: unknown};
+          const loaded = typeof data.note === 'string' ? data.note.slice(0, 2000) : '';
+          setHasCloudNoteDoc(true);
+          setSavedTravelNote(loaded);
+          if (!noteDirtyRef.current) {
+            setTravelNote(loaded);
           }
         } else {
-          setChecklistItems(readLocalChecklist());
+          setHasCloudNoteDoc(false);
+          const fallback = readLocalNote();
+          setSavedTravelNote('');
+          if (!noteDirtyRef.current) {
+            setTravelNote(fallback);
+          }
         }
-        setChecklistLoading(false);
+        setNoteLoading(false);
       },
       (err) => {
-        setChecklistLoading(false);
-        setChecklistError('Gagal memuat checklist perlengkapan dari akun Anda.');
+        setNoteLoading(false);
+        setNoteError('Gagal memuat catatan perjalanan dari akun Anda.');
         try {
           handleFirestoreError(
             err,
             OperationType.GET,
-            `users/${user.uid}/destinationChecklists/${destination.id}`
+            `users/${user.uid}/destinationNotes/${destination.id}`
           );
         } catch {
-          // Error already logged cleanly by handleFirestoreError
+          // Error logged cleanly by handleFirestoreError
         }
       }
     );
 
     return () => unsub();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [destination.id, destination.category, user]);
+  }, [destination.id, user]);
 
-  const persistChecklist = async (nextItems: PackingChecklistItem[]) => {
-    const trimmed = nextItems.slice(0, 40);
-    setChecklistItems(trimmed);
-    setChecklistError(null);
+  const persistTravelNote = async (nextText: string) => {
+    const bounded = nextText.slice(0, 2000);
+    setNoteError(null);
 
     if (typeof window !== 'undefined') {
       try {
-        window.localStorage.setItem(
-          `lokaraya_checklist_${destination.id}`,
-          JSON.stringify(trimmed)
-        );
+        if (bounded.trim()) {
+          window.localStorage.setItem(`lokaraya_note_${destination.id}`, bounded);
+        } else {
+          window.localStorage.removeItem(`lokaraya_note_${destination.id}`);
+        }
       } catch {
         // Ignore storage quota errors
       }
     }
 
     if (!user || !user.emailVerified || !isValidDocumentId(destination.id)) {
+      noteDirtyRef.current = false;
+      setSavedTravelNote(bounded);
       return;
     }
 
-    setChecklistSaving(true);
+    setNoteSaving(true);
     try {
-      const checklistRef = doc(
+      const noteRef = doc(
         db,
         'users',
         user.uid,
-        'destinationChecklists',
+        'destinationNotes',
         destination.id
       );
-      const payload = buildDestinationChecklistPayload(destination.id, trimmed);
-      await setDoc(checklistRef, payload);
-      setChecklistSavedHint(true);
-      window.setTimeout(() => setChecklistSavedHint(false), 2000);
+      const payload = buildDestinationNotePayload(destination.id, bounded);
+      await setDoc(noteRef, payload);
+      noteDirtyRef.current = false;
+      setSavedTravelNote(bounded);
+      setHasCloudNoteDoc(true);
+      setNoteSavedHint(true);
+      window.setTimeout(() => setNoteSavedHint(false), 2200);
     } catch (err) {
-      setChecklistError('Gagal menyimpan checklist perlengkapan ke Firestore.');
+      setNoteError('Gagal menyimpan catatan perjalanan ke Firestore.');
       try {
         handleFirestoreError(
           err,
           OperationType.WRITE,
-          `users/${user.uid}/destinationChecklists/${destination.id}`
+          `users/${user.uid}/destinationNotes/${destination.id}`
         );
       } catch {
-        // Logged by handleFirestoreError
+        // Logged cleanly by handleFirestoreError
       }
     } finally {
-      setChecklistSaving(false);
+      setNoteSaving(false);
     }
   };
 
-  const handleToggleChecklistItem = (itemId: string) => {
-    const next = checklistItems.map((item) =>
-      item.id === itemId ? {...item, checked: !item.checked} : item
-    );
-    void persistChecklist(next);
+  // Debounced auto-save for signed-in users after editing travel note
+  useEffect(() => {
+    if (!user || !user.emailVerified || noteLoading) return;
+    if (!noteDirtyRef.current || travelNote === savedTravelNote) return;
+
+    const timer = window.setTimeout(() => {
+      void persistTravelNote(travelNote);
+    }, 1000);
+
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [travelNote, savedTravelNote, user, noteLoading, destination.id]);
+
+  const handleClearTravelNote = async () => {
+    noteDirtyRef.current = false;
+    setTravelNote('');
+    setNoteError(null);
+
+    if (typeof window !== 'undefined') {
+      try {
+        window.localStorage.removeItem(`lokaraya_note_${destination.id}`);
+      } catch {
+        // Ignore storage errors
+      }
+    }
+
+    if (!user || !user.emailVerified || !isValidDocumentId(destination.id)) {
+      setSavedTravelNote('');
+      return;
+    }
+
+    if (!hasCloudNoteDoc) {
+      setSavedTravelNote('');
+      return;
+    }
+
+    setNoteSaving(true);
+    try {
+      await deleteDoc(
+        doc(db, 'users', user.uid, 'destinationNotes', destination.id)
+      );
+      setHasCloudNoteDoc(false);
+      setSavedTravelNote('');
+    } catch (err) {
+      setNoteError('Gagal menghapus catatan perjalanan.');
+      try {
+        handleFirestoreError(
+          err,
+          OperationType.DELETE,
+          `users/${user.uid}/destinationNotes/${destination.id}`
+        );
+      } catch {
+        // Logged cleanly
+      }
+    } finally {
+      setNoteSaving(false);
+    }
   };
 
-  const handleAddChecklistItem = (e: React.FormEvent) => {
-    e.preventDefault();
-    const cleaned = newChecklistLabel.trim().slice(0, 80);
-    if (!cleaned || checklistItems.length >= 40) return;
-
-    const newItem: PackingChecklistItem = {
-      id: `custom-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
-      label: cleaned,
-      checked: false,
-      isCustom: true,
-    };
-    setNewChecklistLabel('');
-    void persistChecklist([...checklistItems, newItem]);
-  };
-
-  const handleDeleteChecklistItem = (itemId: string) => {
-    const next = checklistItems.filter((item) => item.id !== itemId);
-    void persistChecklist(next);
-  };
-
-  const handleResetChecklistDefaults = () => {
-    void persistChecklist(getDefaultPackingChecklist(destination));
-  };
-
-  const checklistCheckedCount = useMemo(
-    () => checklistItems.filter((item) => item.checked).length,
-    [checklistItems]
-  );
-  const checklistProgressPct =
-    checklistItems.length > 0
-      ? Math.round((checklistCheckedCount / checklistItems.length) * 100)
-      : 0;
+  const isNoteDirty = travelNote !== savedTravelNote;
 
   const handleQuickAddItinerary = async () => {
     setAddingItinerary(true);
@@ -1308,168 +1301,112 @@ export const DestinationDetailModal: React.FC<DestinationDetailModalProps> = ({
             ) : null}
           </div>
 
-          {/* Customizable Packing Checklist (Checklist Perlengkapan) */}
+          {/* Free-text Travel Notes (Catatan Perjalanan) */}
           <div className="border-t border-slate-200 pt-6 space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div className="space-y-0.5">
                 <h3 className="text-base font-semibold text-slate-900 flex items-center gap-2">
-                  <Backpack className="w-4 h-4 text-teal-700" aria-hidden="true" />
-                  Checklist Perlengkapan
+                  <FileText className="w-4 h-4 text-teal-700" aria-hidden="true" />
+                  Catatan Perjalanan
                 </h3>
                 <p className="text-xs text-slate-500">
-                  Sesuaikan dan centang barang bawaan sebelum berangkat ke {destination.title}
+                  Tulis rencana pribadi, estimasi jadwal, atau informasi tambahan untuk {destination.title}
                 </p>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
-                <span className="font-mono text-xs font-semibold text-teal-900 bg-teal-50 border border-teal-200 px-2.5 py-1 rounded-md tabular-nums">
-                  {checklistCheckedCount} / {checklistItems.length} siap ({checklistProgressPct}%)
-                </span>
+              <div className="flex items-center gap-2 self-start sm:self-auto">
+                {(travelNote.trim().length > 0 || hasCloudNoteDoc) && (
+                  <button
+                    type="button"
+                    disabled={noteSaving}
+                    onClick={() => void handleClearTravelNote()}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-600 bg-white border border-slate-200 hover:text-rose-700 hover:border-rose-200 hover:bg-rose-50 rounded-lg transition-colors cursor-pointer disabled:opacity-50"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                    Hapus
+                  </button>
+                )}
                 <button
                   type="button"
-                  onClick={handleResetChecklistDefaults}
-                  disabled={checklistSaving}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-slate-600 bg-white border border-slate-200 hover:bg-slate-50 rounded-md transition-colors cursor-pointer disabled:opacity-50"
+                  disabled={noteSaving || noteLoading}
+                  onClick={() => {
+                    if (!user || !user.emailVerified) {
+                      onRequestSignIn();
+                      return;
+                    }
+                    void persistTravelNote(travelNote);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 disabled:opacity-50 rounded-lg transition-colors cursor-pointer"
                 >
-                  <RotateCcw className="w-3 h-3" aria-hidden="true" />
-                  Reset Bawaan
+                  <Save className="w-3.5 h-3.5" aria-hidden="true" />
+                  {noteSaving
+                    ? 'Menyimpan...'
+                    : user && user.emailVerified
+                    ? 'Simpan Catatan'
+                    : 'Masuk untuk Simpan'}
                 </button>
               </div>
             </div>
 
-            {/* Progress bar & sync status */}
-            <div className="space-y-1.5">
-              <div className="h-2 w-full bg-slate-100 rounded-full overflow-hidden border border-slate-200/70">
-                <div
-                  className="h-full bg-teal-700 transition-all duration-300 rounded-full"
-                  style={{width: `${checklistProgressPct}%`}}
-                />
-              </div>
-              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                {user && user.emailVerified ? (
-                  <span className="text-slate-500">
-                    {checklistSaving
-                      ? 'Menyimpan perubahan ke Firestore...'
-                      : checklistSavedHint
-                      ? 'Tersimpan otomatis di akun Anda.'
-                      : 'Tersinkronisasi otomatis ke akun Google Anda.'}
-                  </span>
-                ) : (
-                  <span className="text-slate-500 flex flex-wrap items-center gap-1.5">
-                    Tersimpan lokal di perangkat ini.
-                    <button
-                      type="button"
-                      onClick={onRequestSignIn}
-                      className="font-semibold text-teal-800 hover:underline cursor-pointer"
-                    >
-                      Masuk Google untuk simpan otomatis di Firestore
-                    </button>
-                  </span>
-                )}
-                <span className="font-mono text-slate-400 tabular-nums">
-                  Maks. {checklistItems.length}/40 item
-                </span>
-              </div>
-            </div>
-
-            {checklistError && (
+            {noteError && (
               <p className="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-3 py-2">
-                {checklistError}
+                {noteError}
               </p>
             )}
 
-            {checklistLoading ? (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                {[1, 2, 3, 4].map((idx) => (
-                  <div
-                    key={idx}
-                    className="h-10 rounded-lg bg-slate-100 border border-slate-200 animate-pulse"
-                  />
-                ))}
-              </div>
+            {noteLoading ? (
+              <div className="h-28 rounded-xl bg-slate-100 border border-slate-200 animate-pulse" />
             ) : (
-              <div className="space-y-3">
-                {checklistItems.length === 0 ? (
-                  <div className="text-center py-6 border border-dashed border-slate-200 rounded-xl text-xs text-slate-500">
-                    Belum ada perlengkapan di daftar ini. Tambahkan barang bawaan di bawah atau klik Reset Bawaan.
-                  </div>
-                ) : (
-                  <ul className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    {checklistItems.map((item) => (
-                      <li
-                        key={item.id}
-                        className={`flex items-center justify-between gap-2 px-3 py-2 rounded-lg border transition-colors ${
-                          item.checked
-                            ? 'bg-teal-50/60 border-teal-200'
-                            : 'bg-white border-slate-200 hover:border-slate-300'
-                        }`}
+              <div className="space-y-2">
+                <label htmlFor={`travel-note-${destination.id}`} className="sr-only">
+                  Catatan Perjalanan
+                </label>
+                <textarea
+                  id={`travel-note-${destination.id}`}
+                  rows={4}
+                  maxLength={2000}
+                  value={travelNote}
+                  onChange={(e) => {
+                    noteDirtyRef.current = true;
+                    setTravelNote(e.target.value);
+                  }}
+                  placeholder={`Contoh: Berangkat pukul 06.30 WIB agar tidak macet, mampir sarapan di dekat ${destination.city}, siapkan uang tunai untuk parkir dan tiket masuk...`}
+                  className="w-full px-3.5 py-3 text-sm text-slate-800 bg-slate-50/60 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:border-teal-700 leading-relaxed resize-y"
+                />
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                  {user && user.emailVerified ? (
+                    <span className="text-slate-500 flex items-center gap-1.5">
+                      {noteSaving ? (
+                        'Menyimpan catatan ke Firestore...'
+                      ) : noteSavedHint ? (
+                        <span className="inline-flex items-center gap-1 text-emerald-700 font-medium">
+                          <Check className="w-3 h-3" aria-hidden="true" />
+                          Tersimpan otomatis di Firestore
+                        </span>
+                      ) : isNoteDirty ? (
+                        'Menunggu selesai mengetik untuk menyimpan...'
+                      ) : hasCloudNoteDoc ? (
+                        'Tersimpan di akun Google Anda (Firestore).'
+                      ) : (
+                        'Catatan akan tersimpan otomatis ke akun Google Anda.'
+                      )}
+                    </span>
+                  ) : (
+                    <span className="text-slate-500 flex flex-wrap items-center gap-1.5">
+                      Catatan sementara tersimpan di perangkat ini.
+                      <button
+                        type="button"
+                        onClick={onRequestSignIn}
+                        className="font-semibold text-teal-800 hover:underline cursor-pointer"
                       >
-                        <label className="flex items-center gap-2.5 flex-1 min-w-0 cursor-pointer select-none">
-                          <input
-                            type="checkbox"
-                            checked={item.checked}
-                            onChange={() => handleToggleChecklistItem(item.id)}
-                            className="w-4 h-4 rounded border-slate-300 text-teal-700 focus:ring-teal-700 shrink-0 cursor-pointer accent-teal-700"
-                          />
-                          <span
-                            className={`text-xs sm:text-sm truncate ${
-                              item.checked
-                                ? 'line-through text-slate-400'
-                                : 'text-slate-800 font-medium'
-                            }`}
-                            title={item.label}
-                          >
-                            {item.label}
-                          </span>
-                          {item.isCustom && (
-                            <span className="text-[10px] font-medium text-teal-800 bg-teal-100/70 px-1.5 py-0.5 rounded shrink-0">
-                              Kustom
-                            </span>
-                          )}
-                        </label>
-                        <button
-                          type="button"
-                          aria-label={`Hapus ${item.label}`}
-                          onClick={() => handleDeleteChecklistItem(item.id)}
-                          className="p-1 text-slate-400 hover:text-rose-600 rounded cursor-pointer shrink-0"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-
-                <form
-                  onSubmit={handleAddChecklistItem}
-                  className="flex flex-col sm:flex-row gap-2 pt-1"
-                >
-                  <input
-                    type="text"
-                    value={newChecklistLabel}
-                    maxLength={80}
-                    disabled={checklistItems.length >= 40}
-                    onChange={(e) => setNewChecklistLabel(e.target.value)}
-                    placeholder={
-                      checklistItems.length >= 40
-                        ? 'Batas maksimal 40 perlengkapan tercapai'
-                        : 'Tambah perlengkapan lain (misal: Kamera aksi, Obat mabuk perjalanan)...'
-                    }
-                    className="flex-1 min-w-0 px-3 py-2 text-xs sm:text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-teal-700 disabled:bg-slate-50"
-                  />
-                  <button
-                    type="submit"
-                    disabled={
-                      !newChecklistLabel.trim() ||
-                      checklistItems.length >= 40 ||
-                      checklistSaving
-                    }
-                    className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-40 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
-                  >
-                    <Plus className="w-3.5 h-3.5" aria-hidden="true" />
-                    Tambah Barang
-                  </button>
-                </form>
+                        Masuk Google untuk simpan ke Firestore
+                      </button>
+                    </span>
+                  )}
+                  <span className="font-mono text-slate-400 tabular-nums">
+                    {travelNote.length} / 2000 karakter
+                  </span>
+                </div>
               </div>
             )}
           </div>

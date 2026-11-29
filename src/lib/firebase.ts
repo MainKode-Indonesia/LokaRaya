@@ -14,7 +14,6 @@ import type {
   DestinationInput,
   EngagementAction,
   ItineraryDayInput,
-  PackingChecklistItem,
   ReviewInput,
 } from '../types/travel';
 
@@ -220,23 +219,13 @@ export function buildItineraryDayPayload(input: ItineraryDayInput) {
   };
 }
 
-export function buildDestinationChecklistPayload(
+export function buildDestinationNotePayload(
   destinationId: string,
-  items: PackingChecklistItem[]
+  note: string
 ) {
-  const sanitizedItems = items
-    .map((item, idx) => ({
-      id: (item.id || `item-${idx + 1}`).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64) || `item-${idx + 1}`,
-      label: item.label.trim().slice(0, 80),
-      checked: Boolean(item.checked),
-      isCustom: Boolean(item.isCustom),
-    }))
-    .filter((item) => item.label.length >= 1)
-    .slice(0, 40);
-
   return {
     destinationId: destinationId.trim().slice(0, 128),
-    items: sanitizedItems,
+    note: note.slice(0, 2000),
     updatedAt: serverTimestamp(),
   };
 }

@@ -353,9 +353,9 @@
       },
       "required": ["userId", "title", "destination", "status"]
     },
-    "DestinationChecklist": {
-      "title": "DestinationChecklist",
-      "description": "Checklist perlengkapan perjalanan yang dapat dikustomisasi pengguna per destinasi.",
+    "DestinationNote": {
+      "title": "DestinationNote",
+      "description": "Catatan perjalanan pribadi pengguna dalam format teks bebas untuk suatu destinasi.",
       "type": "object",
       "properties": {
         "destinationId": {
@@ -365,9 +365,10 @@
           "pattern": "^[a-zA-Z0-9_\\-]+$",
           "description": "ID destinasi wisata terkait."
         },
-        "items": {
-          "type": "array",
-          "description": "Daftar barang bawaan perlengkapan (maks 40 item)."
+        "note": {
+          "type": "string",
+          "maxLength": 2000,
+          "description": "Isi catatan perjalanan atau informasi tambahan pengguna."
         },
         "updatedAt": {
           "type": "string",
@@ -375,7 +376,7 @@
           "description": "Timestamp server saat terakhir diperbarui."
         }
       },
-      "required": ["destinationId", "items", "updatedAt"]
+      "required": ["destinationId", "note", "updatedAt"]
     }
   },
   "firestore": {
@@ -407,9 +408,9 @@
       "schema": { "$ref": "#/entities/Trip" },
       "description": "Workspace data perjalanan pengguna terisolasi per UID beserta subkoleksi persiapannya."
     },
-    "/users/{userId}/destinationChecklists/{destinationId}": {
-      "schema": { "$ref": "#/entities/DestinationChecklist" },
-      "description": "Checklist perlengkapan perjalanan per destinasi yang diisolasi per UID pengguna."
+    "/users/{userId}/destinationNotes/{destinationId}": {
+      "schema": { "$ref": "#/entities/DestinationNote" },
+      "description": "Catatan perjalanan bebas per destinasi yang diisolasi per UID pengguna."
     },
     "/destinationEngagements/{engagementId}": {
       "schema": { "$ref": "#/entities/DestinationEngagement" },
